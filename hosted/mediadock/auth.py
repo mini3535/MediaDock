@@ -1,0 +1,139 @@
+"""PocketBase account access and bounded, opaque browser sessions."""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import time
+from collections import OrderedDict, deque
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+
+import httpx
+
+USERNAME = re.compile(r'[a-z0-9][a-z0-9_.-]{2,31}')
+RECORD = re.compile(r'[a-z0-9]{15}')
+BROWSER_SESSION = re.compile(r'[0-9A-Za-z_-]{43}')
+SESSION_TTL = 8 * 3600
+
+
+class AuthUnavailable(Exception):
+    pass
+
+
+class PocketBase:
+    def __init__(self, address):
+        parsed = urlsplit(address)
+        if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or
+                not parsed.port or parsed.path or parsed.query or parsed.fragment or parsed.username is not None):
+            raise ValueError('MEDIADOCK_POCKETBASE 必须是 127.0.0.1 上的 HTTP 地址，含端口。')
+        self.http = httpx.AsyncClient(base_url=address, timeout=3.0, trust_env=False,
+                                      limits=httpx.Limits(max_connections=16))
+
+    async def post(self, path, *, payload=None, token=None):
+        headers = {'Authorization': token} if token else {}
+        try:
+            response = await self.http.post(path, headers=headers, json=payload)
+            if response.status_code in (400, 401, 403):
+                return None
+            response.raise_for_status()
+            return response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise AuthUnavailable from exc
+
+    @staticmethod
+    def identity(result):
+        if result is None:
+            return None
+        record = result.get('record', {}) if isinstance(result, dict) else {}
+        if not isinstance(record, dict):
+            return None
+        user_id, username = record.get('id'), record.get('username')
+        if (record.get('enabled') is not True or not isinstance(user_id, str) or not RECORD.fullmatch(user_id)
+                or not isinstance(username, str) or not USERNAME.fullmatch(username)):
+            return None
+        return user_id, username
+
+    async def login(self, username, password):
+        response = await self.post('/api/collections/members/auth-with-password',
+                                   payload={'identity': username, 'password': password})
+        identity = self.identity(response)
+        if identity and isinstance(response.get('token'), str) and response['token']:
+            return identity, response['token']
+        return None
+
+    async def member(self, token):
+        return self.identity(await self.post('/api/collections/members/auth-refresh', token=token))
+
+    async def change_password(self, token, current, new):
+        result = await self.post('/api/mediadock/password', token=token,
+                                 payload={'current': current, 'next': new})
+        return isinstance(result, dict) and result.get('success') is True
+
+
+@dataclass(frozen=True)
+class Session:
+    owner: str
+    token: str
+    expires: float
+
+
+def digest(raw):
+    return hashlib.sha256(raw.encode('ascii')).digest()
+
+
+class Sessions:
+    def __init__(self):
+        self.items = OrderedDict()
+
+    def issue(self, owner, token):
+        now = time.monotonic()
+        for key, session in list(self.items.items()):
+            if session.expires <= now:
+                del self.items[key]
+        previous = [key for key, item in self.items.items() if item.owner == owner]
+        for key in previous[:-4]:
+            del self.items[key]
+        raw = secrets.token_urlsafe(32)
+        self.items[digest(raw)] = Session(owner, token, now + SESSION_TTL)
+        while len(self.items) > 4096:
+            self.items.popitem(last=False)
+        return raw
+
+    def get(self, raw):
+        if not BROWSER_SESSION.fullmatch(raw):
+            return None
+        key = digest(raw)
+        item = self.items.get(key)
+        if item and item.expires <= time.monotonic():
+            self.items.pop(key, None)
+            return None
+        return item
+
+    def drop(self, raw):
+        if BROWSER_SESSION.fullmatch(raw):
+            self.items.pop(digest(raw), None)
+
+    def drop_owner(self, owner):
+        for key, session in list(self.items.items()):
+            if session.owner == owner:
+                del self.items[key]
+
+
+class RateLimit:
+    def __init__(self, count, window=60, capacity=4096):
+        self.count, self.window, self.capacity = count, window, capacity
+        self.keys = OrderedDict()
+
+    def allow(self, key):
+        now = time.monotonic()
+        times = self.keys.setdefault(key, deque())
+        self.keys.move_to_end(key)
+        while len(self.keys) > self.capacity:
+            self.keys.popitem(last=False)
+        while times and now - times[0] >= self.window:
+            times.popleft()
+        if len(times) >= self.count:
+            return False
+        times.append(now)
+        return True

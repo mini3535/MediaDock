@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>MediaDock · 视频工作台</title>
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell masthead">
+      <a class="brand" href="/" aria-label="MediaDock 首页"><span class="brand-icon" aria-hidden="true">↓</span>MediaDock</a>
+      <div id="account" class="account" hidden>
+        <span id="name"></span>
+        <button id="account-button" type="button" aria-controls="settings" aria-expanded="false">改密码</button>
+        <button id="logout" type="button">退出</button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <p id="notice" role="status">正在连接…</p>
+    <button id="retry" type="button" hidden>重试连接</button>
+    <noscript><p>使用 MediaDock 需要启用 JavaScript。</p></noscript>
+    <section id="login" class="panel login" aria-labelledby="login-title" hidden>
+      <p class="eyebrow">成员入口</p>
+      <h1 id="login-title">登录 MediaDock</h1>
+      <p class="muted">请使用管理员提供的账号。首次登录后，可在右上角更改密码。</p>
+      <form id="login-form" method="post">
+        <label for="username">用户名</label>
+        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
+        <label for="password">密码</label>
+        <input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="64" required>
+        <button class="primary" type="submit">登录</button>
+        <p id="login-status" class="form-status" role="status"></p>
+      </form>
+    </section>
+    <div id="workspace" hidden>
+      <section class="hero" aria-labelledby="title">
+        <p class="eyebrow">成员工作台</p>
+        <h1 id="title" tabindex="-1">下载公开 MP4 视频</h1>
+        <p class="muted">粘贴视频链接，处理完成后即可下载。</p>
+      </section>
+      <section id="settings" class="panel settings" aria-labelledby="settings-title" hidden>
+        <h2 id="settings-title">更改密码</h2>
+        <p class="muted" id="password-hint">至少 12 个字符，最多 64 字节。保存后此账号需要重新登录。</p>
+        <form id="password-form" method="post">
+          <label for="current-password">当前密码</label>
+          <input id="current-password" type="password" autocomplete="current-password" minlength="12" maxlength="64" required>
+          <label for="new-password">新密码</label>
+          <input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" aria-describedby="password-hint" required>
+          <label for="confirm-password">确认新密码</label>
+          <input id="confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" required>
+          <button class="primary" type="submit">保存密码</button>
+          <p id="password-status" class="form-status" role="status"></p>
+        </form>
+      </section>
+      <section class="panel" aria-labelledby="submit-title">
+        <h2 id="submit-title">新任务</h2>
+        <form id="job-form" method="post">
+          <div class="fields">
+            <div class="url-field">
+              <label for="url">视频链接</label>
+              <input id="url" type="url" inputmode="url" placeholder="https://…" maxlength="2048" required aria-describedby="platforms">
+            </div>
+            <div>
+              <label for="quality">清晰度</label>
+              <select id="quality">
+                <option value="auto">可用最高</option>
+                <option value="720">最高 720p</option>
+                <option value="480">最高 480p</option>
+              </select>
+            </div>
+            <button class="primary" type="submit">开始处理</button>
+          </div>
+          <p id="platforms" class="muted help">可尝试 YouTube、Bilibili、抖音、TikTok、X 和 Instagram 的公开视频链接。可下载性取决于源站和可用格式。</p>
+          <p id="job-status" class="form-status" role="status"></p>
+        </form>
+      </section>
+      <section class="task-section" aria-labelledby="tasks-title">
+        <div class="section-head">
+          <div><h2 id="tasks-title">我的任务</h2><p class="muted">处理完成后，文件最多保留 30 分钟。</p></div>
+          <button id="refresh" type="button">刷新</button>
+        </div>
+        <p id="jobs-notice" class="muted" role="status"></p>
+        <ul id="jobs" class="task-list" aria-label="下载任务"></ul>
+      </section>
+    </div>
+  </main>
+  <footer class="shell footer">请仅下载你拥有权利或已获许可的内容。</footer>
+</body>
+</html>

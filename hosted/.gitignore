@@ -1,0 +1,6 @@
+state/
+pb_data/
+.env.*
+!.env.example
+pocketbase/pocketbase
+*.sqlite3*

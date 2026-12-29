@@ -1,3 +1,9 @@
+# MediaDock
+
+**给朋友或团队开账号** → [MediaDock 托管版部署与开户指南](hosted/README.md)
+
+托管版使用 PocketBase 管理成员。管理员开户，成员登录后提交公开 MP4 下载任务，只能查看自己的任务和文件。仓库保留了 [Angasky/x-download](https://github.com/Angasky/x-download) 的本地版和原有用法，见下方说明。
+
 <div align="center">
   <img src="docs/assets/x-download-banner.svg" alt="x-download" width="100%">
 

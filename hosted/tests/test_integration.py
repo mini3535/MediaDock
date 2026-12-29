@@ -1,0 +1,241 @@
+"""Integration checks against a disposable PocketBase. Set POCKETBASE_BIN to enable."""
+from __future__ import annotations
+
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from threading import Thread
+import unittest
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import quote
+
+import httpx
+import uvicorn
+
+from mediadock.app import create_app
+
+HOSTED = Path(__file__).resolve().parents[1]
+ORIGIN = 'https://mediadock.test'
+COOKIE = '__Host-md_session'
+FILE = bytes.fromhex('000000146674797069736f6d0000000069736f6d')
+FIXTURE = """
+import json
+from pathlib import Path
+import sys
+if sys.argv[1].split('/')[-1] == 'unavailable':
+    raise SystemExit(1)
+Path('media.mp4').write_bytes(bytes.fromhex(sys.argv[2]))
+Path('result.json').write_text(json.dumps({'title': '测试文件'}), encoding='utf-8')
+"""
+
+
+def fixture(url, quality):
+    return [sys.executable, '-c', FIXTURE, url, FILE.hex()]
+
+
+@unittest.skipUnless(os.getenv('POCKETBASE_BIN'), 'set POCKETBASE_BIN to run integration checks')
+class PocketBaseIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        cls.directory = Path(stack.enter_context(TemporaryDirectory()))
+        pb = str(Path(os.environ['POCKETBASE_BIN']).expanduser().resolve())
+        flags = [f'--dir={cls.directory / "pb_data"}', f'--hooksDir={HOSTED / "pocketbase/hooks"}',
+                 f'--migrationsDir={HOSTED / "pocketbase/migrations"}']
+        email, root_password = 'test@example.invalid', secrets.token_urlsafe(24)
+        subprocess.run([pb, 'superuser', 'create', email, root_password, *flags],
+                       check=True, capture_output=True, timeout=15)
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        cls.address = f'http://127.0.0.1:{port}'
+        logfile = stack.enter_context((cls.directory / 'pocketbase.log').open('w+'))
+        pb_process = subprocess.Popen([pb, 'serve', f'--http=127.0.0.1:{port}', '--hooksWatch=false', *flags],
+                                      stdout=logfile, stderr=subprocess.STDOUT)
+
+        def stop():
+            if pb_process.poll() is None:
+                pb_process.terminate()
+                try:
+                    pb_process.wait(5)
+                except subprocess.TimeoutExpired:
+                    pb_process.kill()
+                    pb_process.wait()
+
+        stack.callback(stop)
+        cls.pb = stack.enter_context(httpx.Client(base_url=cls.address, timeout=3, trust_env=False))
+        for _ in range(100):
+            try:
+                if cls.pb.get('/api/health').is_success:
+                    break
+            except httpx.ConnectError:
+                pass
+            if pb_process.poll() is not None:
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError('PocketBase did not start')
+        if pb_process.poll() is not None:
+            logfile.seek(0)
+            raise RuntimeError(logfile.read())
+        result = cls.pb.post('/api/collections/_superusers/auth-with-password',
+                             json={'identity': email, 'password': root_password})
+        result.raise_for_status()
+        cls.admin = {'Authorization': result.json()['token']}
+        app = create_app(address=cls.address, origin=ORIGIN, data=cls.directory / 'app', command=fixture)
+        key, cert = (str(cls.directory / name) for name in ('key.pem', 'cert.pem'))
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                        '-subj', '/CN=mediadock.test', '-keyout', key, '-out', cert],
+                       check=True, capture_output=True, timeout=15)
+        listener = stack.enter_context(socket.socket())
+        listener.bind(('127.0.0.1', 0))
+        address = f'https://127.0.0.1:{listener.getsockname()[1]}'
+        config = uvicorn.Config(app, lifespan='on', log_level='error', ssl_certfile=cert, ssl_keyfile=key)
+        server = uvicorn.Server(config)
+        thread = Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
+        thread.start()
+
+        def stop_app():
+            server.should_exit = True
+            thread.join(10)
+            if thread.is_alive():
+                raise RuntimeError('Uvicorn did not stop')
+
+        stack.callback(stop_app)
+        for _ in range(100):
+            if server.started:
+                break
+            if not thread.is_alive():
+                raise RuntimeError('Uvicorn failed to start')
+            time.sleep(.05)
+        else:
+            raise RuntimeError('Uvicorn did not start')
+
+        def browser():
+            # The temporary certificate is self-signed and this address is local only.
+            return stack.enter_context(httpx.Client(base_url=address, timeout=5, trust_env=False,
+                                                    verify=False, headers={'Origin': ORIGIN, 'Host': 'mediadock.test'}))
+
+        cls.a, cls.b, cls.other = browser(), browser(), browser()
+        cls.url = '/api/collections/members/records'
+
+    def create_member(self, name, password, enabled=True):
+        response = self.pb.post(self.url, headers=self.admin, json={
+            'username': name, 'password': password, 'passwordConfirm': password, 'enabled': enabled,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()['id']
+
+    def set_enabled(self, member, enabled):
+        response = self.pb.patch(f'{self.url}/{member}', headers=self.admin, json={'enabled': enabled})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    @staticmethod
+    def login(client, name, password):
+        return client.post('/api/login', json={'username': name, 'password': password})
+
+    def wait_status(self, client, job_id, status):
+        for _ in range(100):
+            response = client.get('/api/jobs')
+            self.assertEqual(response.status_code, 200, response.text)
+            job = next(job for job in response.json()['jobs'] if job['id'] == job_id)
+            if job['status'] != 'running':
+                self.assertEqual(job['status'], status, job)
+                return job
+            time.sleep(.04)
+        self.fail('Timed out waiting for the job')
+
+    def test_account_and_download_flow(self):
+        first, second, new = (secrets.token_urlsafe(24) for _ in range(3))
+        member = self.create_member('first.user', first)
+        self.create_member('second-user', second)
+
+        self.assertIn(self.pb.post(self.url, json={'username': 'self-signup', 'password': first,
+                                                  'passwordConfirm': first, 'enabled': True}).status_code, (401, 403, 404))
+        home = self.a.get('/')
+        self.assertEqual(home.status_code, 200)
+        self.assertIn('MediaDock', home.text)
+        self.assertIn("script-src 'self'", home.headers['Content-Security-Policy'])
+        for asset in ('app.js', 'app.css'):
+            self.assertEqual(self.a.get(f'/assets/{asset}').status_code, 200)
+        self.assertEqual(self.a.get('/api/me').status_code, 401)
+        self.assertEqual(self.a.get('/api/jobs').status_code, 401)
+        self.assertEqual(self.a.get('/', headers={'Host': 'wrong.test'}).status_code, 400)
+        self.assertEqual(self.a.post('/api/login', headers={'Origin': 'https://another.test'}, json={}).status_code, 403)
+        self.assertEqual(self.login(self.a, 'first.user', second).status_code, 401)
+        bad = self.login(self.a, 'first.user', 'secret')
+        self.assertEqual(bad.status_code, 422)
+        self.assertNotIn('secret', bad.text)
+        result = self.login(self.a, 'FIRST.USER', first)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json(), {'name': 'first.user'})
+        cookie = result.headers['set-cookie']
+        for flag in (COOKIE + '=', 'HttpOnly', 'Secure', 'Path=/', 'SameSite=strict'):
+            self.assertIn(flag, cookie)
+        self.assertNotIn('Domain=', cookie)
+        self.assertEqual(self.login(self.b, 'second-user', second).status_code, 200)
+        self.assertEqual(self.login(self.other, 'first.user', first).status_code, 200)
+        self.assertEqual(self.a.get('/api/me').json(), {'name': 'first.user'})
+        self.assertEqual(self.a.post('/api/register', json={}).status_code, 404)
+        self.assertEqual(self.a.post('/api/jobs', json={'url': 'https://example.invalid/video'}).status_code, 400)
+        self.assertEqual(self.a.post('/api/jobs', json={'url': 'https://youtu.be/test', 'quality': 'bad'}).status_code, 400)
+
+        result = self.a.post('/api/jobs', json={'url': 'https://youtu.be/test', 'quality': '720'})
+        self.assertEqual(result.status_code, 202, result.text)
+        key = result.json()['id']
+        job = self.wait_status(self.a, key, 'ready')
+        self.assertEqual(job['size'], len(FILE))
+        self.assertEqual(job['title'], '测试文件')
+        path = f'/api/jobs/{key}/file'
+        self.assertEqual(self.b.get('/api/jobs').json(), {'jobs': []})
+        self.assertEqual(self.b.get(path).status_code, 404)
+        self.assertEqual(self.b.get(path, headers={'Range': 'bytes=0-7'}).status_code, 404)
+        self.assertEqual(self.a.get(path, headers={'Range': 'bytes=1048576-'}).status_code, 416)
+        self.assertEqual(self.a.get(path, headers={'Range': 'bytes=0-7,10-11'}).status_code, 400)
+        self.assertEqual(self.a.head(path).headers['Content-Length'], str(len(FILE)))
+        result = self.a.get(path)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.content, FILE)
+        self.assertIn(quote('测试文件.mp4'), result.headers['Content-Disposition'])
+        self.assertEqual(result.headers['Content-Type'], 'video/mp4')
+        self.assertIn('no-store', result.headers['Cache-Control'])
+        result = self.a.get(path, headers={'Range': 'bytes=0-7'})
+        self.assertEqual(result.status_code, 206)
+        self.assertEqual(result.content, FILE[:8])
+        result = self.b.post('/api/jobs', json={'url': 'https://youtu.be/unavailable'})
+        self.assertEqual(result.status_code, 202)
+        failed = self.wait_status(self.b, result.json()['id'], 'failed')
+        self.assertFalse((self.directory / 'app/downloads' / failed['id']).exists())
+        self.assertEqual(self.b.get(f'/api/jobs/{failed["id"]}/file').status_code, 409)
+
+        auth_path = '/api/collections/members/auth-with-password'
+        token = self.pb.post(auth_path, json={'identity': 'first.user', 'password': first}).json()['token']
+        self.assertIn(self.pb.patch(f'{self.url}/{member}', headers={'Authorization': token},
+                                    json={'enabled': False}).status_code, (401, 403, 404))
+        self.assertEqual(self.a.post('/api/password', json={'current': second, 'new': new}).status_code, 400)
+        result = self.a.post('/api/password', json={'current': first, 'new': new})
+        self.assertEqual(result.status_code, 200, result.text)
+        refresh_path = '/api/collections/members/auth-refresh'
+        self.assertEqual(self.pb.post(refresh_path, headers={'Authorization': token}).status_code, 401)
+        self.assertEqual(self.other.get('/api/me').status_code, 401)
+        self.assertEqual(self.a.get(path).status_code, 401)
+        self.assertEqual(self.login(self.a, 'first.user', first).status_code, 401)
+        self.assertEqual(self.login(self.a, 'first.user', new).status_code, 200)
+        self.assertEqual(self.login(self.other, 'first.user', new).status_code, 200)
+        self.set_enabled(member, False)
+        self.assertEqual(self.a.get(path).status_code, 401)
+        self.assertEqual(self.login(self.a, 'first.user', new).status_code, 401)
+        self.set_enabled(member, True)
+        self.assertEqual(self.other.get('/api/me').status_code, 401)
+        self.assertEqual(self.login(self.a, 'first.user', new).status_code, 200)
+        self.assertEqual(self.a.get(path).status_code, 200)
+        active = self.a.cookies[COOKIE]
+        self.assertEqual(self.a.post('/api/logout', json={}).status_code, 200)
+        self.assertEqual(self.a.get(path, headers={'Cookie': f'{COOKIE}={active}'}).status_code, 401)
+        self.assertEqual(self.b.get('/api/me').status_code, 200)
