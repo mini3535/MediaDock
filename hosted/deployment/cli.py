@@ -51,13 +51,11 @@ class Deployment:
         self.values = read_settings(self.settings)
         return self.values
 
-    def compose(self, *arguments, source=False, **kwargs):
+    def compose(self, *arguments, **kwargs):
         command = ['docker', 'compose', '--project-name', PROJECT, '--project-directory', self.hosted,
                    '--env-file', self.settings, '--file', self.hosted / 'compose.yaml']
         if (self.hosted / 'compose.dns.yaml').exists():
             command += ['--file', self.hosted / 'compose.dns.yaml']
-        if source:
-            command += ['--file', self.hosted / 'compose.build.yaml']
         if self.values and self.values['MEDIADOCK_MODE'] == 'tls':
             command += ['--profile', 'tls']
         return run([*command, *arguments], env=environment(), **kwargs)
@@ -108,11 +106,15 @@ class Deployment:
             if self.compose('pull', check=False).returncode == 0:
                 return
             print('\n镜像拉取失败，将尝试使用宿主机网络从源码构建，不修改 Docker 全局 DNS。', flush=True)
-        arguments = ['--progress', 'plain', 'build']
-        if refresh:
-            arguments.append('--pull')
-        if self.compose(*arguments, source=True, check=False, stdout=sys.stderr).returncode:
-            raise DeployError('镜像获取失败。预构建镜像和宿主机网络构建均未完成，请运行 mediadock doctor 检查 DNS 和出站网络。配置与账号数据已保留。')
+        configuration = json.loads(self.compose('config', '--format', 'json', capture=True).stdout)
+        for service in ('pocketbase', 'mediadock'):
+            arguments = ['docker', 'buildx', 'build', '--allow', 'network.host', '--network', 'host',
+                         '--load', '--progress', 'plain', '--target', service,
+                         '--tag', configuration['services'][service]['image']]
+            if refresh:
+                arguments.append('--pull')
+            if run([*arguments, self.hosted], check=False, stdout=sys.stderr).returncode:
+                raise DeployError('镜像获取失败。请确认已安装 Docker Buildx，运行 mediadock doctor 检查 DNS 和出站网络。配置与账号数据已保留。')
 
     def launch(self):
         if self.values['MEDIADOCK_MODE'] != 'tls':
@@ -122,7 +124,16 @@ class Deployment:
             self.compose('ps', '-a', check=False)
             self.compose('logs', '--tail', '40', check=False)
             raise DeployError('服务启动或健康检查失败。请查看以上日志。端口冲突可运行 mediadock configure 更换端口，网络错误可运行 mediadock doctor。')
-        self.verify_local()
+        for attempt in range(10):
+            try:
+                self.verify_local()
+                break
+            except ssl.SSLCertVerificationError as error:
+                raise DeployError('HTTPS 证书检查失败，请确认有效期、完整证书链及证书覆盖的域名或 IP 与浏览器地址一致。') from error
+            except (OSError, http.client.HTTPException) as error:
+                if attempt == 9:
+                    raise DeployError('服务已启动，但网页仍无法连接。请运行 mediadock logs 检查应用和 TLS 服务。') from error
+                time.sleep(1)
 
     def verify_local(self):
         target = urlsplit(self.values['MEDIADOCK_ORIGIN'])

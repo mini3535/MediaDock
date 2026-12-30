@@ -1,6 +1,7 @@
 """Configuration, port checks and image acquisition without Docker."""
 from contextlib import redirect_stdout
 import io
+import json
 from pathlib import Path
 import socket
 import subprocess
@@ -103,14 +104,19 @@ class DeploymentTests(unittest.TestCase):
 
     def test_failed_pull_uses_host_network_source_build(self):
         deployment = self.deployment()
-        with patch.object(deployment, 'compose', side_effect=[subprocess.CompletedProcess([], n) for n in (0, 1, 0)]) as compose:
+        config = json.dumps({'services': {service: {'image': 'fixture-' + service} for service in ('pocketbase', 'mediadock')}})
+        results = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0, stdout=config)]
+        with patch.object(deployment, 'compose', side_effect=results), patch('deployment.cli.run', return_value=subprocess.CompletedProcess([], 0)) as build:
             deployment.acquire()
-        self.assertEqual(compose.call_args.args, ('--progress', 'plain', 'build'))
-        self.assertTrue(compose.call_args.kwargs['source'])
+        self.assertEqual(build.call_count, 2)
+        for call in build.call_args_list:
+            self.assertEqual(call.args[0][:9], ['docker', 'buildx', 'build', '--allow', 'network.host', '--network', 'host', '--load', '--progress'])
 
     def test_total_image_failure_preserves_config(self):
         deployment = self.deployment()
-        with patch.object(deployment, 'compose', side_effect=[subprocess.CompletedProcess([], n) for n in (0, 1, 1)]), self.assertRaisesRegex(DeployError, '镜像获取失败'):
+        config = json.dumps({'services': {'pocketbase': {'image': 'fixture-pocketbase'}}})
+        results = [subprocess.CompletedProcess([], 0), subprocess.CompletedProcess([], 1), subprocess.CompletedProcess([], 0, stdout=config)]
+        with patch.object(deployment, 'compose', side_effect=results), patch('deployment.cli.run', return_value=subprocess.CompletedProcess([], 1)), self.assertRaisesRegex(DeployError, '镜像获取失败'):
             deployment.acquire()
         self.assertEqual(read_settings(self.path), values())
 
