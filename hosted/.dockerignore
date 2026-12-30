@@ -12,5 +12,7 @@ mediadock/**/__pycache__/
 !pocketbase/serve.py
 !pocketbase/fetch.py
 !pocketbase/accounts.py
+!caddy/
+!caddy/entrypoint.sh
 **/._*
 **/*.pyc
