@@ -18,7 +18,19 @@
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
 ~~~
 
-默认目录是 `~/mediadock`，自定义目录可运行 `sh mediadock-install.sh /opt/mediadock`。已有安装会先执行 Git 快进更新。检测到本地代码修改或分叉会停止，保留原配置和数据。一个 Docker 主机上的快速部署使用固定的 `mediadock-hosted` 项目，请在原目录维护。
+安装目录可以自行选择。首次安装会询问目录，建议值为 `~/mediadock`，也可以明确指定自己的目录。下面只是自定义路径的示例。
+
+~~~bash
+sh mediadock-install.sh /opt/apps/my-media
+~~~
+
+重新运行时，可在任意当前目录执行公开安装命令，无需先 `cd`。安装器先识别已有容器的安装位置，包括已停止的容器，再通过安装位置记录、管理快捷命令、当前 Git 仓库和主目录中的旧版默认目录识别已有项目。识别成功后显示真实目录，再执行 Git 快进更新。安装中断后也会保留位置记录和已创建的管理快捷命令，方便重试。
+
+无法自动识别时，向导会提示填写原目录或选择首次安装目录。找到多个项目目录时需要明确选择。在无法交互的环境中，可像上面一样显式传入目录。安装器不会扫描整块磁盘。历史安装使用了自定义路径，且尚未创建容器、快捷命令或位置记录时，请填写该原路径。
+
+位置记录保存在当前用户的 `~/.local/state/`mediadock/install.json``，设置了 `XDG_STATE_HOME` 时使用该目录下的 `mediadock/install.json`。该文件只记录项目路径，不包含账号或密码。下载仓库后、进入端口和账号配置前便会保存记录。
+
+一个 Docker 主机上的快速部署使用固定的 `mediadock-hosted` 项目。已有容器时会继续维护对应目录，传入冲突目录会显示原位置并停止，不会创建第二套安装。本入口不负责迁移已有安装位置。检测到本地代码修改或 Git 历史分叉也会停止，配置和账号卷会保留。
 
 向导提供下面三个选项。端口被占用时会提示更换，应用、后台和独立 HTTPS 端口应互不相同。
 
@@ -153,17 +165,19 @@ ssh -N -L 127.0.0.1:8090:127.0.0.1:8090 admin@YOUR_SERVER_IP
 
 ## 5 已有安装失败或从旧版本迁移
 
-默认安装目录可执行以下命令，配置和账号数据卷会保留。
+安装或更新途中失败时，在服务器的任意目录重新运行下面这一条命令。它会重新下载最新安装器，识别已有项目目录并继续安装，保留已有配置和账号卷。
 
 ~~~bash
-cd ~/mediadock
-git pull --ff-only
-sh hosted/manage.sh install
+curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
 ~~~
+
+如果提示无法自动识别，填写原安装目录。也可以显式传入原路径，例如 `sh mediadock-install.sh /opt/apps/my-media`。请以自己的实际位置为准，无需创建 `/mediadock` 或将现有项目搬到该路径。完整安装后，日常更新也可在任意目录运行 `mediadock update`。
 
 旧版只有 SSH 本机访问或反代配置时，新安装向导会明确让你重新选择访问方式。旧配置备份到 `hosted/.env.previous`。已经使用新向导配置过的安装会沿用配置，更改访问模式或端口请运行 `mediadock configure`。
 
-也可以重新运行第 2 节的公开安装命令。安装器会更新已有仓库中的脚本，不会删除数据卷。请勿运行 `docker compose down -v`。首次失败后快捷命令可能尚未安装，此时使用 `sh hosted/manage.sh ...` 即可。
+报错 `fatal: not a git repository` 表示当前目录不是 Git 仓库，`cannot open hosted/manage.sh` 表示相对路径下没有该脚本。这两种情况可直接使用上面的公开安装入口解决，无需猜测项目路径。安装器也会显示带真实绝对路径的完整管理命令，包含空格的路径会自动引用。
+
+请勿运行 `docker compose down -v`，该命令会删除数据卷。如果容器记录的原目录已经被删除或无法挂载，安装器会显示该目录并停止，请先恢复仓库和配置，保留现有数据卷。
 
 ## 6 网络和 DNS 排查
 
@@ -222,6 +236,6 @@ root 快捷命令位于 `/usr/local/bin/mediadock`，其他用户位于 `~/.loca
 POCKETBASE_BIN=/absolute/path/to/pocketbase .venv/bin/python -m unittest discover -s tests -v
 ~~~
 
-GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖自动生成管理员、网页首次修改邮箱和密码、网页与终端成员管理、密码输错原地重试、公网 HTTP、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启和冷备份。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
+GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖安装位置自动识别、任意当前目录恢复安装、自定义目录、自动生成管理员、网页首次修改邮箱和密码、网页与终端成员管理、密码输错原地重试、公网 HTTP、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启和冷备份。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
 
 参考 [PocketBase 部署说明](https://pocketbase.io/docs/going-to-production/)、[Caddy TLS 说明](https://caddyserver.com/docs/caddyfile/directives/tls) 和 [Docker Compose 构建网络说明](https://docs.docker.com/reference/compose-file/build/#network)。

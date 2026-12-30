@@ -12,7 +12,7 @@
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
 ~~~
 
-默认安装到 `~/mediadock`。向导会检查端口、拉取预构建镜像、启动服务，自动生成初始管理员邮箱和随机密码，最后显示浏览器地址。已有安装会先更新脚本，配置和账号卷会保留。
+首次安装会询问安装目录，可自行选择，建议值为 `~/mediadock`。更新或重试时可在任意当前目录重新运行上面的命令，安装器会识别已有安装位置，无需先 `cd`。向导会检查端口、拉取预构建镜像、启动服务，自动生成初始管理员邮箱和随机密码，最后显示浏览器地址。已有安装会先更新脚本，配置和账号卷会保留。
 
 | 向导选项 | 部署后的访问方式 | 需要准备 |
 |---|---|---|

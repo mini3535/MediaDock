@@ -8,8 +8,8 @@ import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
-from deployment.cli import Deployment, environment, run
+from unittest.mock import Mock, patch
+from deployment.cli import Deployment, environment, main, run
 from deployment.config import DeployError, check_port, host, origin, port, read_settings, save_settings, wizard
 from smoke_compose import assert_web_ports_occupied, occupied_web_port_numbers, occupied_web_ports
 
@@ -141,6 +141,15 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout='{"status": "existing"}')) as compose:
             deployment.initial_admin()
         self.assertEqual(compose.call_count, 1)
+
+    def test_shortcut_created_before_configuration_failure(self):
+        deployment = Mock(spec=Deployment)
+        deployment.settings = self.path
+        deployment.configure.side_effect = DeployError('test configuration interrupted')
+        with patch('deployment.cli.Deployment', return_value=deployment), patch('sys.argv', ['manage.py', 'install']), patch('sys.stderr', io.StringIO()):
+            with self.assertRaises(SystemExit):
+                main()
+        self.assertEqual([call[0] for call in deployment.method_calls], ['runtime', 'existing', 'shortcut', 'configure'])
 
     def test_project_dns_validation(self):
         deployment = self.deployment()

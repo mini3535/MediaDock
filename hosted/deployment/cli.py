@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import socket
 import ssl
@@ -81,8 +82,9 @@ class Deployment:
         containers = json.loads(run(['docker', 'inspect', *ids], capture=True).stdout)
         for container in containers:
             directory = container['Config']['Labels'].get('com.docker.compose.project.working_dir')
-            if directory != str(self.hosted):
-                raise DeployError(f'此主机已有 MediaDock 安装，请在原目录 {directory} 管理。')
+            if not directory or Path(directory).resolve() != self.hosted:
+                command = 'sh ' + shlex.quote(str(Path(directory) / 'manage.sh')) if directory else '重新运行公开安装脚本'
+                raise DeployError(f'此主机已有 MediaDock 安装，其管理目录为 {directory}。可在任意目录运行 {command} 继续维护。当前未修改配置和数据卷。')
         return containers
 
     def available(self, bind, number, service):
@@ -261,7 +263,7 @@ class Deployment:
         if destination.is_symlink() and destination.resolve() == script:
             return
         if destination.exists() or destination.is_symlink() or shutil.which('mediadock'):
-            print(f'快捷命令已被占用，可使用 sh {script} 管理。')
+            print(f'快捷命令已被占用，可使用 sh {shlex.quote(str(script))} 管理。')
             return
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -270,7 +272,7 @@ class Deployment:
             if str(directory) not in os.get_exec_path():
                 print(f'该目录未加入 PATH，请使用 {destination}。')
         except OSError:
-            print(f'快捷命令安装失败，可使用 sh {script} 管理。')
+            print(f'快捷命令安装失败，可使用 sh {shlex.quote(str(script))} 管理。')
 
     def firewall(self):
         mode = self.values['MEDIADOCK_MODE']
@@ -309,7 +311,8 @@ class Deployment:
         print('\n首次开户或成员管理  mediadock users\n运行诊断  mediadock doctor\n更换地址或端口  mediadock configure\n完整更新  mediadock update\n账号备份  mediadock backup')
         print('管理员用邮箱登录网页，首次登录修改邮箱和密码。成员用管理员创建的用户名登录。')
         print(f'PocketBase 高级后台仅限本机  http://127.0.0.1:{v["MEDIADOCK_ADMIN_PORT"]}/_/')
-        print(f'完整管理命令  sh {self.hosted / "manage.sh"}')
+        print(f'项目安装目录  {self.root}')
+        print(f'完整管理命令  sh {shlex.quote(str(self.hosted / "manage.sh"))}')
         print('外部连通性仍需从自己的浏览器确认，尤其是云安全组、域名解析和已有反代。')
 
     def doctor(self):
@@ -345,6 +348,10 @@ def main():
     deployment = Deployment()
     try:
         deployment.runtime()
+        if action == 'install':
+            # Keep the management entry point available even if later setup fails.
+            deployment.existing()
+            deployment.shortcut()
         legacy = deployment.settings.exists() and 'MEDIADOCK_MODE=' not in deployment.settings.read_text()
         if action == 'configure' or (action == 'install' and (not deployment.settings.exists() or legacy)):
             deployment.configure()
@@ -363,7 +370,6 @@ def main():
         if action in ('install', 'start', 'build', 'configure'):
             deployment.start(source=action == 'build' or os.getenv('MEDIADOCK_BUILD_FROM_SOURCE') == '1')
             if action == 'install':
-                deployment.shortcut()
                 deployment.initial_admin()
             deployment.firewall()
             deployment.info()

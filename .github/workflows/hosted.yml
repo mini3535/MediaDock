@@ -40,6 +40,7 @@ jobs:
         run: |
           sh -n install.sh
           sh -n manage.sh
+          python3 -m unittest discover -s tests -p 'test_install.py' -v
           python3 -m unittest discover -s tests -p 'test_fetch.py' -v
           python3 -m unittest discover -s tests -p 'test_manage.py' -v
           python3 -m unittest discover -s tests -p 'test_accounts.py' -v

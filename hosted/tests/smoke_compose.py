@@ -81,8 +81,10 @@ def main():
 
     def manage(action, text=None):
         command = (['sh', str(HOSTED / 'install.sh'), str(HOSTED.parent)] if action == 'install'
+                   else ['sh', str(HOSTED / 'install.sh')] if action == 'resume'
                    else ['sh', str(HOSTED / 'manage.sh'), action])
         result = subprocess.run(command, input=text,
+                                cwd=tempfile.gettempdir() if action == 'resume' else None,
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode:
             output = result.stdout + result.stderr
@@ -236,6 +238,13 @@ def main():
         update = manage('update')
         assert '将尝试使用宿主机网络从源码构建' not in update
         login(deployment.values['MEDIADOCK_ORIGIN'])
+
+    print('Testing automatic installation recovery from an unrelated directory.', flush=True)
+    resumed = manage('resume', '')
+    assert '从已有容器识别到安装目录' in resumed
+    assert str(HOSTED.parent) in resumed
+    assert '已有管理员账号' in resumed
+    login(deployment.values['MEDIADOCK_ORIGIN'])
 
     logs = deployment.compose('logs', '--no-color', capture=True).stdout
     for secret in (*secrets_used, '/#/pbinstall/'):
