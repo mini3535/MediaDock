@@ -378,7 +378,8 @@ class Deployment:
         if mode in ('tls', 'auto'):
             service = 'tls' if mode == 'tls' else 'autohttps'
             configuration = '/etc/caddy/Caddyfile' if mode == 'tls' else '/etc/mediadock/Caddyfile'
-            self.compose('run', '--rm', '--no-deps', '-T', service, 'validate', '--config', configuration, '--adapter', 'caddyfile')
+            executable = ['caddy'] if mode == 'tls' else []
+            self.compose('run', '--rm', '--no-deps', '-T', service, *executable, 'validate', '--config', configuration, '--adapter', 'caddyfile')
 
     @configuration_lock
     def apply_configuration(self, *, restore=False, install=False):

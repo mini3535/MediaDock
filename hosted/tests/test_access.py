@@ -324,6 +324,16 @@ class AccessTests(unittest.TestCase):
         request = opener.return_value.open.call_args.args[0]
         self.assertEqual(request.full_url, 'http://192.168.1.20:18115')
 
+    def test_certificate_validation_respects_each_image_entrypoint(self):
+        deployment = self.deployment()
+        for mode, service, command in (('tls', 'tls', ('caddy', 'validate')),
+                                        ('auto', 'autohttps', ('validate',))):
+            deployment.values['MEDIADOCK_MODE'] = mode
+            with patch.object(deployment, 'compose') as compose:
+                deployment.validate_configuration()
+            self.assertEqual(compose.call_args.args[:5 + len(command)],
+                             ('run', '--rm', '--no-deps', '-T', service, *command))
+
     def test_access_menu_remains_available_after_cancel(self):
         deployment = self.deployment()
         with patch.object(deployment, 'info'), patch.object(deployment, 'compose'), \
