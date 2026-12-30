@@ -1,11 +1,10 @@
 """PocketBase may live on loopback or at the fixed Compose address."""
 import unittest
 from html.parser import HTMLParser
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
-from mediadock.app import create_app, validate_origin
+from mediadock.app import STATIC, create_app, validate_origin
 
 from mediadock.auth import PocketBase
 
@@ -90,7 +89,7 @@ class StaticPage(unittest.TestCase):
                     raise AssertionError('Unbalanced HTML elements')
 
         structure = Structure()
-        structure.feed((Path(__file__).resolve().parents[1] / 'mediadock/static/index.html').read_text())
+        structure.feed((STATIC / 'index.html').read_text())
         self.assertEqual(structure.stack, [])
         for identity in ('job-form', 'jobs', 'tasks-title'):
             self.assertIn('member-tools', structure.parents[identity])
