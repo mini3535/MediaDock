@@ -28,7 +28,7 @@ sh mediadock-install.sh /opt/apps/my-media
 
 无法自动识别时，向导会提示填写原目录或选择首次安装目录。找到多个项目目录时需要明确选择。在无法交互的环境中，可像上面一样显式传入目录。安装器不会扫描整块磁盘。历史安装使用了自定义路径，且尚未创建容器、快捷命令或位置记录时，请填写该原路径。
 
-位置记录保存在当前用户的 `~/.local/state/`mediadock/install.json``，设置了 `XDG_STATE_HOME` 时使用该目录下的 `mediadock/install.json`。该文件只记录项目路径，不包含账号或密码。下载仓库后、进入端口和账号配置前便会保存记录。
+位置记录保存在当前用户的 `~/.local/state/mediadock/install.json`，设置了 `XDG_STATE_HOME` 时使用该目录下的 `mediadock/install.json`。该文件只记录项目路径，不包含账号或密码。下载仓库后、进入端口和账号配置前便会保存记录。
 
 一个 Docker 主机上的快速部署使用固定的 `mediadock-hosted` 项目。已有容器时会继续维护对应目录，传入冲突目录会显示原位置并停止，不会创建第二套安装。本入口不负责迁移已有安装位置。检测到本地代码修改或 Git 历史分叉也会停止，配置和账号卷会保留。
 
