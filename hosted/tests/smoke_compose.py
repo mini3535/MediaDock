@@ -30,7 +30,9 @@ def main():
     secrets_used = []
 
     def manage(action, text=None):
-        result = subprocess.run(['sh', str(HOSTED / 'manage.sh'), action], input=text,
+        command = (['sh', str(HOSTED / 'install.sh'), str(HOSTED.parent)] if action == 'install'
+                   else ['sh', str(HOSTED / 'manage.sh'), action])
+        result = subprocess.run(command, input=text,
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if result.returncode:
             output = result.stdout + result.stderr
