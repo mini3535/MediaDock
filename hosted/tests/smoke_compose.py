@@ -1,4 +1,6 @@
 """Full installation on a fresh disposable Linux Docker host only."""
+from contextlib import contextmanager
+import errno
 import http.cookiejar
 import json
 import os
@@ -18,6 +20,44 @@ from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, Prox
 HOSTED = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HOSTED))
 from deployment.cli import Deployment
+
+
+@contextmanager
+def occupied_web_ports(image):
+    """Keep existing listeners and occupy only free standard web ports."""
+    fixture = 'mediadock-occupied-ports-test'
+    bindings = []
+    for number in (80, 443):
+        with socket.socket() as probe:
+            try:
+                probe.bind(('0.0.0.0', number))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                print(f'Port {number} is already occupied. Keeping its existing listener.', flush=True)
+            else:
+                bindings += ['-p', f'{number}:8000']
+    try:
+        if bindings:
+            subprocess.run(['docker', 'run', '-d', '--name', fixture, *bindings,
+                            '--entrypoint', 'python', image, '-m', 'http.server', '8000'],
+                           check=True, stdout=subprocess.DEVNULL)
+        yield fixture if bindings else None
+    finally:
+        if bindings:
+            subprocess.run(['docker', 'rm', '-f', fixture], check=False, stdout=subprocess.DEVNULL)
+
+
+def assert_web_ports_occupied():
+    for number in (80, 443):
+        with socket.socket() as probe:
+            try:
+                probe.bind(('0.0.0.0', number))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+            else:
+                raise AssertionError(f'Port {number} must remain occupied throughout this test.')
 
 
 def main():
@@ -104,12 +144,11 @@ def main():
             assert connection.execute('SELECT username FROM members WHERE username = ?', ('compose-test',)).fetchone() == ('compose-test',)
 
     print('Testing occupied 80/443, changed HTTP port and independent HTTPS.', flush=True)
-    fixture = 'mediadock-occupied-ports-test'
-    subprocess.run(['docker', 'run', '-d', '--name', fixture, '-p', '80:8000', '-p', '443:8000',
-                    '--entrypoint', 'python', app_image, '-m', 'http.server', '8000'], check=True, stdout=subprocess.DEVNULL)
-    try:
+    with occupied_web_ports(app_image) as fixture:
+        assert_web_ports_occupied()
         # The occupied port must be rejected and the next answer accepted.
-        manage('configure', f'1\n{address}\n80\n19115\n9090\n')
+        configuration = manage('configure', f'1\n{address}\n80\n19115\n9090\n')
+        assert '端口 80 无法绑定' in configuration
         deployment.load()
         site = deployment.values['MEDIADOCK_ORIGIN']
         login(site)
@@ -127,7 +166,9 @@ def main():
             login(tls_site, tls_browser, secure=True)
             manage('restart')
             login(tls_site, tls_browser, secure=True)
-            assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
+            assert_web_ports_occupied()
+            if fixture:
+                assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
             print('Testing an existing external HTTPS reverse proxy.', flush=True)
             manage('configure', '2\nhttps://127.0.0.1:19443\n19115\n9090\n')
             deployment.load()
@@ -153,8 +194,7 @@ def main():
         deployment.load()
         login(deployment.values['MEDIADOCK_ORIGIN'])
         assert not deployment.compose('--profile', 'tls', 'ps', '-q', 'tls', capture=True).stdout.strip()
-    finally:
-        subprocess.run(['docker', 'rm', '-f', fixture], check=False, stdout=subprocess.DEVNULL)
+        assert_web_ports_occupied()
 
     if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
         print('Testing update while retaining member credentials.', flush=True)

@@ -1,5 +1,6 @@
 """Configuration, port checks and image acquisition without Docker."""
 from contextlib import redirect_stdout
+import errno
 import io
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from deployment.cli import Deployment, environment, run
 from deployment.config import DeployError, check_port, host, origin, port, read_settings, save_settings, wizard
+from smoke_compose import assert_web_ports_occupied, occupied_web_ports
 
 
 def values(mode='http', hostname='203.0.113.10', number=18115):
@@ -143,3 +145,46 @@ class DeploymentTests(unittest.TestCase):
         with path.open('wb') as output:
             run(['python3', '-c', "import sys; sys.stdout.buffer.write(bytes([255, 0, 128]))"], stdout=output)
         self.assertEqual(path.read_bytes(), bytes([255, 0, 128]))
+
+    def test_occupied_web_fixture_preserves_existing_listeners(self):
+        for occupied in ((), (80,), (443,), (80, 443)):
+            with self.subTest(occupied=occupied), patch('smoke_compose.socket.socket') as socket_class, patch('smoke_compose.subprocess.run') as docker:
+                socket_class.return_value.__enter__.return_value.bind.side_effect = [
+                    OSError(errno.EADDRINUSE, 'busy') if number in occupied else None for number in (80, 443)
+                ]
+                with occupied_web_ports('test-image') as fixture:
+                    self.assertEqual(fixture is None, len(occupied) == 2)
+                if len(occupied) == 2:
+                    docker.assert_not_called()
+                else:
+                    self.assertEqual(docker.call_count, 2)
+                    command = docker.call_args_list[0].args[0]
+                    for number in (80, 443):
+                        self.assertEqual(f'{number}:8000' in command, number not in occupied)
+                    self.assertEqual(docker.call_args_list[1].args[0], ['docker', 'rm', '-f', fixture])
+
+    def test_web_fixture_does_not_hide_permission_errors(self):
+        with patch('smoke_compose.socket.socket') as socket_class, patch('smoke_compose.subprocess.run') as docker:
+            socket_class.return_value.__enter__.return_value.bind.side_effect = PermissionError(errno.EACCES, 'denied')
+            with self.assertRaises(PermissionError), occupied_web_ports('test-image'):
+                self.fail('Should refuse to interpret permission errors as existing services.')
+            docker.assert_not_called()
+
+    def test_web_fixture_removes_partially_created_container(self):
+        with patch('smoke_compose.socket.socket'), patch('smoke_compose.subprocess.run') as docker:
+            docker.side_effect = [subprocess.CalledProcessError(125, 'docker'), subprocess.CompletedProcess([], 0)]
+            with self.assertRaises(subprocess.CalledProcessError), occupied_web_ports('test-image'):
+                self.fail('Should propagate fixture startup failure.')
+            self.assertEqual(docker.call_args.args[0], ['docker', 'rm', '-f', 'mediadock-occupied-ports-test'])
+
+    def test_web_ports_must_remain_occupied(self):
+        for binds, error in (([OSError(errno.EADDRINUSE, 'busy')] * 2, None),
+                             ([OSError(errno.EADDRINUSE, 'busy'), None], AssertionError),
+                             ([PermissionError(errno.EACCES, 'denied')], PermissionError)):
+            with self.subTest(error=error), patch('smoke_compose.socket.socket') as socket_class:
+                socket_class.return_value.__enter__.return_value.bind.side_effect = binds
+                if error:
+                    with self.assertRaises(error):
+                        assert_web_ports_occupied()
+                else:
+                    assert_web_ports_occupied()
