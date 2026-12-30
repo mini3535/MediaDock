@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import json
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -51,8 +52,13 @@ class PocketBaseIntegration(unittest.TestCase):
                  f'--migrationsDir={HOSTED / "pocketbase/migrations"}']
         # CLI passwords must not begin with '-' and be parsed as an option.
         email, root_password = 'test@example.invalid', 'A_' + secrets.token_urlsafe(24)
-        subprocess.run([pb, 'superuser', 'create', email, root_password, *flags],
+        legacy = cls.directory / 'legacy-migrations'
+        legacy.mkdir()
+        shutil.copyfile(HOSTED / 'pocketbase/migrations/1760000000_create_members.js', legacy / '1760000000_create_members.js')
+        old_flags = [item for item in flags if not item.startswith('--migrationsDir=')] + [f'--migrationsDir={legacy}']
+        subprocess.run([pb, 'superuser', 'create', email, root_password, *old_flags],
                        check=True, capture_output=True, timeout=15)
+        cls.legacy_admin = email, root_password
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
             port = listener.getsockname()[1]
@@ -259,6 +265,13 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertEqual(self.a.post('/api/admin/profile', json={'email': own_email, 'current': initial, 'new': 'short'}).status_code, 422)
         self.assertEqual(self.a.post('/api/admin/profile', json={'email': own_email, 'current': changed, 'new': changed}).status_code, 400)
         self.assertEqual(self.a.post('/api/admin/profile', json={'email': email, 'current': initial, 'new': changed}).status_code, 400)
+        self.assertEqual(self.a.post('/api/admin/profile', json={
+            'email': own_email, 'current': secrets.token_urlsafe(24), 'new': changed,
+        }).status_code, 400)
+        self.assertEqual(self.a.post('/api/admin/profile', json={
+            'email': self.legacy_admin[0], 'current': initial, 'new': changed,
+        }).status_code, 400)
+        self.assertEqual(self.a.get('/api/me').json()['name'], email)
         self.assertTrue(credentials.exists())
         result = self.a.post('/api/admin/profile', json={'email': own_email, 'current': initial, 'new': changed})
         self.assertEqual(result.status_code, 200, result.text)
@@ -293,3 +306,10 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertEqual(self.login(self.b, 'web-member', reset).status_code, 200)
         self.assertEqual(self.a.post('/api/admin/members', json={'action': 'enable', 'record': member['id'], 'role': 'admin'}).status_code, 422)
         self.assertEqual(self.a.get('/api/collections/_superusers/records').status_code, 403)
+
+    def test_existing_administrator_can_sign_in_after_migration(self):
+        email, password = self.legacy_admin
+        result = self.login(self.a, email, password)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json(), {'name': email, 'role': 'admin', 'setup_required': False})
+        self.assertEqual(self.a.get('/api/admin/members').status_code, 200)

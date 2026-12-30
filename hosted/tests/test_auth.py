@@ -1,5 +1,7 @@
 """PocketBase may live on loopback or at the fixed Compose address."""
 import unittest
+from html.parser import HTMLParser
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
@@ -23,6 +25,25 @@ class PocketBaseAddress(unittest.IsolatedAsyncioTestCase):
 
 
 class BrowserAccess(unittest.TestCase):
+    def test_administrator_sessions_are_scoped_and_setup_is_required(self):
+        for site, secure in (('http://203.0.113.10:19115', False), ('https://media.example.com:18443', True)):
+            with self.subTest(site=site), TemporaryDirectory() as data:
+                profile = {'id': 'a' * 15, 'email': 'admin@mediadock.invalid', 'setup_required': True}
+                app = create_app(origin=site, data=data, allow_http=not secure)
+                with patch.object(PocketBase, 'admin_login', new=AsyncMock(return_value=(profile, 'admin-token'))), \
+                     patch.object(PocketBase, 'administrator', new=AsyncMock(return_value=profile)), \
+                     TestClient(app, base_url=site, headers={'Origin': site}) as client:
+                    response = client.post('/api/login', json={'username': profile['email'], 'password': 'initial-password-123'})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual('Secure' in response.headers['set-cookie'], secure)
+                    self.assertNotIn('admin-token', response.text + response.headers['set-cookie'])
+                    self.assertTrue(client.get('/api/me').json()['setup_required'])
+                    self.assertEqual(client.get('/api/jobs').status_code, 403)
+                    self.assertEqual(client.get('/api/admin/members').status_code, 403)
+                    self.assertEqual(client.post('/api/admin/profile', json={}, headers={'Origin': 'https://wrong.invalid'}).status_code, 403)
+                    self.assertEqual(client.post('/api/logout', json={}).status_code, 200)
+                    self.assertEqual(client.get('/api/admin/members').status_code, 401)
+
     def test_public_http_requires_explicit_opt_in(self):
         with self.assertRaises(ValueError):
             validate_origin('http://203.0.113.10:18115')
@@ -46,3 +67,32 @@ class BrowserAccess(unittest.TestCase):
                     self.assertEqual(client.post('/api/logout', json={}, headers={'Origin': 'https://wrong.invalid'}).status_code, 403)
                     self.assertEqual(client.post('/api/logout', json={}).status_code, 200)
                     self.assertEqual(client.get('/api/me').status_code, 401)
+
+
+class StaticPage(unittest.TestCase):
+    def test_member_tools_and_admin_panel_are_separate(self):
+        class Structure(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.stack, self.parents = [], {}
+
+            def handle_starttag(self, tag, attrs):
+                identity = dict(attrs).get('id')
+                if identity:
+                    if identity in self.parents:
+                        raise AssertionError('Duplicate element id')
+                    self.parents[identity] = [item[1] for item in self.stack]
+                if tag not in ('meta', 'link', 'input', 'br', 'img', 'hr'):
+                    self.stack.append((tag, identity))
+
+            def handle_endtag(self, tag):
+                if not self.stack or self.stack.pop()[0] != tag:
+                    raise AssertionError('Unbalanced HTML elements')
+
+        structure = Structure()
+        structure.feed((Path(__file__).resolve().parents[1] / 'mediadock/static/index.html').read_text())
+        self.assertEqual(structure.stack, [])
+        for identity in ('job-form', 'jobs', 'tasks-title'):
+            self.assertIn('member-tools', structure.parents[identity])
+        for identity in ('admin-members', 'password-form'):
+            self.assertNotIn('member-tools', structure.parents[identity])
