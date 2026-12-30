@@ -5,16 +5,8 @@ RUN mkdir /data && chown 10001:10001 /data && chmod 0700 /data
 FROM base AS pocketbase-fetch
 ARG TARGETARCH
 WORKDIR /build
-RUN set -eu; \
-    case "$TARGETARCH" in \
-        amd64) checksum=0e1f609158ed945f809f8a02ae012aa0427129c66ebb63c1aee76f2c0309373f ;; \
-        arm64) checksum=d22c66ceb67ca92b7d767f36d826e848a276bcfa3c197ead20bf87c42208984f ;; \
-        *) echo "Unsupported PocketBase architecture: $TARGETARCH" >&2; exit 1 ;; \
-    esac; \
-    python -c 'from urllib.request import urlretrieve; import sys; urlretrieve("https://github.com/pocketbase/pocketbase/releases/download/v0.40.6/pocketbase_0.40.6_linux_" + sys.argv[1] + ".zip", "pocketbase.zip")' "$TARGETARCH"; \
-    echo "$checksum  pocketbase.zip" | sha256sum -c -; \
-    python -c 'from zipfile import ZipFile; ZipFile("pocketbase.zip").extract("pocketbase")'; \
-    chmod 0755 pocketbase
+COPY pocketbase/fetch.py ./fetch.py
+RUN python fetch.py "$TARGETARCH"
 
 FROM base AS pocketbase
 COPY --from=pocketbase-fetch /build/pocketbase /usr/local/bin/pocketbase

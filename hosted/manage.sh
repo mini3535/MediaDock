@@ -91,12 +91,27 @@ check_project() {
     fi
 }
 
-start_services() {
+build_services() {
     compose config --quiet
-    if ! compose up -d --build --wait --wait-timeout 120; then
-        compose logs --tail 40
-        fail '服务未通过健康检查。请检查上述日志，修复后运行 mediadock start。'
+    # Keep download errors visible even when installation stdout is redirected.
+    if ! compose --progress plain build "$@" >&2; then
+        fail "镜像构建失败，尚未进入服务启动和健康检查。请检查上方下载或构建错误。
+修复后在安装目录运行  sh hosted/manage.sh $command"
     fi
+}
+
+launch_services() {
+    compose config --quiet
+    if ! compose up -d --no-build --wait --wait-timeout 120; then
+        compose ps -a >&2 || true
+        compose logs --tail 40 >&2 || true
+        fail '服务启动或健康检查失败。请检查上述状态和日志，修复后在安装目录运行 sh hosted/manage.sh start。'
+    fi
+}
+
+start_services() {
+    build_services
+    launch_services
 }
 
 show_info() {
@@ -184,12 +199,11 @@ update_project() {
     git -C "$root" fetch origin main
     git -C "$root" merge-base --is-ancestor HEAD origin/main || fail '本地历史与远端有分叉，请先处理本地提交。'
     git -C "$root" merge --ff-only origin/main
-    compose config --quiet
-    compose build --pull
+    build_services --pull
     if [ -n "$(compose ps -a -q pocketbase)" ]; then
         backup_accounts
     fi
-    start_services
+    launch_services
     printf '\n更新完成。更新前的代码版本  %s\n配置和账号数据已保留，浏览器需要重新登录。\n' "$previous"
     show_info
 }

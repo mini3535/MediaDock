@@ -68,6 +68,22 @@ root 用户的快捷命令安装在 `/usr/local/bin/mediadock`，其他用户安
 
 配置保存在 `hosted/.env`。`configure` 会把旧配置留在 `hosted/.env.previous`。更新使用 Git 快进合并，检测到本地代码修改或历史分叉时会停止，并保留正在运行的容器。构建失败时，可修复网络后重新运行 `mediadock update`。更新服务会清除登录会话和临时下载任务，成员需重新登录。
 
+### 安装失败后重试
+
+若首次安装在构建阶段失败，`mediadock` 快捷命令可能还没有安装。在原安装目录拉取修复后，重新运行完整脚本即可，已有配置和账号卷会保留。下面使用默认安装目录，自定义安装目录请相应替换。
+
+~~~bash
+cd ~/mediadock
+git pull --ff-only
+sh hosted/manage.sh install
+~~~
+
+PocketBase 从官方 GitHub Release 下载，使用 30 秒网络超时，临时网络错误最多尝试 4 次，重试间隔为 2、4、8 秒。下载后先核对固定 SHA-256，再解压可执行文件，校验失败时不会使用该文件。构建输出会显示下载地址、尝试次数和原始错误，安装脚本会区分镜像构建失败与服务启动失败。
+
+出现下载错误时，检查 Docker 构建环境能否通过 HTTPS 访问 `github.com` 和重定向后的 `release-assets.githubusercontent.com`，以及服务器时间、DNS、代理和证书配置。持续无法连接时，重试无法代替网络修复。排查时需要保留最早的 `PocketBase download attempt ... failed` 或 `SHA-256 verification failed` 错误，单独截取最后的 `exit code: 1` 无法确定原因。不要关闭证书或文件校验，也不需要删除数据卷。
+
+### 账号数据与备份
+
 账号数据存放在 Docker 命名卷 `mediadock-hosted_pocketbase`，下载缓存存放在 `mediadock-hosted_cache`。重新构建和重建容器会保留这些卷。不要运行 `docker compose down -v` 或删除账号数据卷。快速安装不会导入以前手动部署的 `pb_data`。
 
 `backup` 和更新前的自动备份保存在安装目录的 `backups/pocketbase-时间-进程号.tar.gz`，包含已停止写入的 PocketBase 数据目录。备份包含账号资料，请加密复制到其他位置。同机备份不覆盖服务器磁盘损坏。也可以使用 PocketBase 后台自带的备份功能，后台生成的 ZIP 与此处的冷备份格式不同。恢复冷备份时，应停止两项服务，将对应备份完整解压到空的 PocketBase 数据卷，保留文件所有者 `10001:10001` 后再启动。
@@ -165,6 +181,6 @@ docker compose up -d --build --wait --wait-timeout 120
 POCKETBASE_BIN=./pocketbase/pocketbase .venv/bin/python -m unittest discover -s tests -v
 ```
 
-GitHub Actions 会在临时 Linux 主机上构建 Compose，测试首次创建管理员、成员登录、端口绑定、重启和冷备份。`tests/smoke_compose.py` 会创建测试账号，只适合全新的可丢弃安装，需要显式设置 `MEDIADOCK_DISPOSABLE_TEST=1`。请勿对日常使用的部署运行这个脚本。
+GitHub Actions 会分别在临时 Linux amd64 和 arm64 主机上构建 Compose，测试下载重试和错误分类，以及首次创建管理员、成员登录、端口绑定、重启和冷备份。`tests/smoke_compose.py` 会创建测试账号，只适合全新的可丢弃安装，需要显式设置 `MEDIADOCK_DISPOSABLE_TEST=1`。请勿对日常使用的部署运行这个脚本。
 
 参考 [PocketBase 部署文档](https://pocketbase.io/docs/going-to-production/) 和 [Caddy 反向代理文档](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)。请只下载你拥有权利或已获许可的内容。

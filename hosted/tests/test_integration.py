@@ -48,7 +48,8 @@ class PocketBaseIntegration(unittest.TestCase):
         pb = str(Path(os.environ['POCKETBASE_BIN']).expanduser().resolve())
         flags = [f'--dir={cls.directory / "pb_data"}', f'--hooksDir={HOSTED / "pocketbase/hooks"}',
                  f'--migrationsDir={HOSTED / "pocketbase/migrations"}']
-        email, root_password = 'test@example.invalid', secrets.token_urlsafe(24)
+        # CLI passwords must not begin with '-' and be parsed as an option.
+        email, root_password = 'test@example.invalid', 'A_' + secrets.token_urlsafe(24)
         subprocess.run([pb, 'superuser', 'create', email, root_password, *flags],
                        check=True, capture_output=True, timeout=15)
         with socket.socket() as listener:

@@ -10,5 +10,6 @@ mediadock/**/__pycache__/
 !pocketbase/migrations/
 !pocketbase/migrations/*.js
 !pocketbase/serve.py
+!pocketbase/fetch.py
 **/._*
 **/*.pyc
