@@ -1,6 +1,5 @@
 """Full installation on a fresh disposable Linux Docker host only."""
 from contextlib import contextmanager
-import errno
 import http.cookiejar
 import json
 import os
@@ -22,21 +21,40 @@ sys.path.insert(0, str(HOSTED))
 from deployment.cli import Deployment
 
 
+def occupied_web_port_numbers(image):
+    # The runner user cannot bind ports below 1024. Probe inside a disposable
+    # root container on the host network without changing the host's settings.
+    code = '''import errno, json, socket
+occupied = []
+for number in (80, 443):
+    with socket.socket() as probe:
+        try:
+            probe.bind(('0.0.0.0', number))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            occupied.append(number)
+print(json.dumps(occupied))
+'''
+    result = subprocess.run(['docker', 'run', '--rm', '--read-only', '--user', '0:0',
+                             '--cap-drop', 'ALL', '--cap-add', 'NET_BIND_SERVICE',
+                             '--security-opt', 'no-new-privileges:true', '--network', 'host',
+                             '--entrypoint', 'python', image, '-c', code],
+                            check=True, stdout=subprocess.PIPE, text=True)
+    return set(json.loads(result.stdout))
+
+
 @contextmanager
 def occupied_web_ports(image):
     """Keep existing listeners and occupy only free standard web ports."""
     fixture = 'mediadock-occupied-ports-test'
     bindings = []
+    occupied = occupied_web_port_numbers(image)
     for number in (80, 443):
-        with socket.socket() as probe:
-            try:
-                probe.bind(('0.0.0.0', number))
-            except OSError as error:
-                if error.errno != errno.EADDRINUSE:
-                    raise
-                print(f'Port {number} is already occupied. Keeping its existing listener.', flush=True)
-            else:
-                bindings += ['-p', f'{number}:8000']
+        if number in occupied:
+            print(f'Port {number} is already occupied. Keeping its existing listener.', flush=True)
+        else:
+            bindings += ['-p', f'{number}:8000']
     try:
         if bindings:
             subprocess.run(['docker', 'run', '-d', '--name', fixture, *bindings,
@@ -48,16 +66,8 @@ def occupied_web_ports(image):
             subprocess.run(['docker', 'rm', '-f', fixture], check=False, stdout=subprocess.DEVNULL)
 
 
-def assert_web_ports_occupied():
-    for number in (80, 443):
-        with socket.socket() as probe:
-            try:
-                probe.bind(('0.0.0.0', number))
-            except OSError as error:
-                if error.errno != errno.EADDRINUSE:
-                    raise
-            else:
-                raise AssertionError(f'Port {number} must remain occupied throughout this test.')
+def assert_web_ports_occupied(image):
+    assert occupied_web_port_numbers(image) == {80, 443}, 'Both standard web ports must remain occupied.'
 
 
 def main():
@@ -145,7 +155,7 @@ def main():
 
     print('Testing occupied 80/443, changed HTTP port and independent HTTPS.', flush=True)
     with occupied_web_ports(app_image) as fixture:
-        assert_web_ports_occupied()
+        assert_web_ports_occupied(app_image)
         # The occupied port must be rejected and the next answer accepted.
         configuration = manage('configure', f'1\n{address}\n80\n19115\n9090\n')
         assert '端口 80 无法绑定' in configuration
@@ -166,7 +176,7 @@ def main():
             login(tls_site, tls_browser, secure=True)
             manage('restart')
             login(tls_site, tls_browser, secure=True)
-            assert_web_ports_occupied()
+            assert_web_ports_occupied(app_image)
             if fixture:
                 assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
             print('Testing an existing external HTTPS reverse proxy.', flush=True)
@@ -194,7 +204,7 @@ def main():
         deployment.load()
         login(deployment.values['MEDIADOCK_ORIGIN'])
         assert not deployment.compose('--profile', 'tls', 'ps', '-q', 'tls', capture=True).stdout.strip()
-        assert_web_ports_occupied()
+        assert_web_ports_occupied(app_image)
 
     if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
         print('Testing update while retaining member credentials.', flush=True)

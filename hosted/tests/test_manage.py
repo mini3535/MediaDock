@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 from deployment.cli import Deployment, environment, run
 from deployment.config import DeployError, check_port, host, origin, port, read_settings, save_settings, wizard
-from smoke_compose import assert_web_ports_occupied, occupied_web_ports
+from smoke_compose import assert_web_ports_occupied, occupied_web_port_numbers, occupied_web_ports
 
 
 def values(mode='http', hostname='203.0.113.10', number=18115):
@@ -148,10 +148,7 @@ class DeploymentTests(unittest.TestCase):
 
     def test_occupied_web_fixture_preserves_existing_listeners(self):
         for occupied in ((), (80,), (443,), (80, 443)):
-            with self.subTest(occupied=occupied), patch('smoke_compose.socket.socket') as socket_class, patch('smoke_compose.subprocess.run') as docker:
-                socket_class.return_value.__enter__.return_value.bind.side_effect = [
-                    OSError(errno.EADDRINUSE, 'busy') if number in occupied else None for number in (80, 443)
-                ]
+            with self.subTest(occupied=occupied), patch('smoke_compose.occupied_web_port_numbers', return_value=set(occupied)), patch('smoke_compose.subprocess.run') as docker:
                 with occupied_web_ports('test-image') as fixture:
                     self.assertEqual(fixture is None, len(occupied) == 2)
                 if len(occupied) == 2:
@@ -164,27 +161,36 @@ class DeploymentTests(unittest.TestCase):
                     self.assertEqual(docker.call_args_list[1].args[0], ['docker', 'rm', '-f', fixture])
 
     def test_web_fixture_does_not_hide_permission_errors(self):
-        with patch('smoke_compose.socket.socket') as socket_class, patch('smoke_compose.subprocess.run') as docker:
+        with patch('smoke_compose.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout='[443]')) as docker:
+            self.assertEqual(occupied_web_port_numbers('test-image'), {443})
+        command = docker.call_args.args[0]
+        self.assertIn('--read-only', command)
+        self.assertEqual(command[command.index('--user') + 1], '0:0')
+        self.assertEqual(command[command.index('--network') + 1], 'host')
+        self.assertEqual(command[command.index('--cap-drop') + 1], 'ALL')
+        self.assertEqual(command[command.index('--cap-add') + 1], 'NET_BIND_SERVICE')
+        code = command[-1]
+        with patch('socket.socket') as socket_class:
             socket_class.return_value.__enter__.return_value.bind.side_effect = PermissionError(errno.EACCES, 'denied')
-            with self.assertRaises(PermissionError), occupied_web_ports('test-image'):
-                self.fail('Should refuse to interpret permission errors as existing services.')
-            docker.assert_not_called()
+            with self.assertRaises(PermissionError):
+                exec(code, {})
+        with patch('socket.socket') as socket_class, redirect_stdout(io.StringIO()) as output:
+            socket_class.return_value.__enter__.return_value.bind.side_effect = [None, OSError(errno.EADDRINUSE, 'busy')]
+            exec(code, {})
+            self.assertEqual(json.loads(output.getvalue()), [443])
 
     def test_web_fixture_removes_partially_created_container(self):
-        with patch('smoke_compose.socket.socket'), patch('smoke_compose.subprocess.run') as docker:
+        with patch('smoke_compose.occupied_web_port_numbers', return_value=set()), patch('smoke_compose.subprocess.run') as docker:
             docker.side_effect = [subprocess.CalledProcessError(125, 'docker'), subprocess.CompletedProcess([], 0)]
             with self.assertRaises(subprocess.CalledProcessError), occupied_web_ports('test-image'):
                 self.fail('Should propagate fixture startup failure.')
             self.assertEqual(docker.call_args.args[0], ['docker', 'rm', '-f', 'mediadock-occupied-ports-test'])
 
     def test_web_ports_must_remain_occupied(self):
-        for binds, error in (([OSError(errno.EADDRINUSE, 'busy')] * 2, None),
-                             ([OSError(errno.EADDRINUSE, 'busy'), None], AssertionError),
-                             ([PermissionError(errno.EACCES, 'denied')], PermissionError)):
-            with self.subTest(error=error), patch('smoke_compose.socket.socket') as socket_class:
-                socket_class.return_value.__enter__.return_value.bind.side_effect = binds
+        for occupied, error in (({80, 443}, None), ({80}, AssertionError), (set(), AssertionError)):
+            with self.subTest(occupied=occupied), patch('smoke_compose.occupied_web_port_numbers', return_value=occupied):
                 if error:
                     with self.assertRaises(error):
-                        assert_web_ports_occupied()
+                        assert_web_ports_occupied('test-image')
                 else:
-                    assert_web_ports_occupied()
+                    assert_web_ports_occupied('test-image')
