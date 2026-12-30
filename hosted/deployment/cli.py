@@ -168,7 +168,8 @@ class Deployment:
             finally:
                 connection.close()
         else:
-            address = 'http://127.0.0.1:' + self.values['MEDIADOCK_HTTP_PORT']
+            bind = self.values['MEDIADOCK_BIND']
+            address = 'http://' + ('127.0.0.1' if bind == '0.0.0.0' else bind) + ':' + self.values['MEDIADOCK_HTTP_PORT']
             request = Request(address, headers={'Host': target.netloc})
             with build_opener(ProxyHandler({})).open(request, timeout=8) as response:
                 if response.status != 200 or b'MediaDock' not in response.read(65536):

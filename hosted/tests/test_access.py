@@ -313,6 +313,17 @@ class AccessTests(unittest.TestCase):
                          ('--profile', 'tls', '--profile', 'auto', 'rm', '-sf', 'tls', 'autohttps'))
         self.assertEqual(compose.call_args_list[1].args[:3], ('up', '-d', '--no-build'))
 
+    def test_http_local_check_uses_selected_lan_interface(self):
+        deployment = self.deployment()
+        deployment.values['MEDIADOCK_BIND'] = '192.168.1.20'
+        with patch('deployment.cli.build_opener') as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'MediaDock'
+            deployment.verify_local()
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, 'http://192.168.1.20:18115')
+
     def test_access_menu_remains_available_after_cancel(self):
         deployment = self.deployment()
         with patch.object(deployment, 'info'), patch.object(deployment, 'compose'), \
