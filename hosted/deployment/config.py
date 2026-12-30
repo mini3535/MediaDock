@@ -1,21 +1,29 @@
 """Validate deployment settings and run a readable terminal wizard."""
 from __future__ import annotations
 
+import errno
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
 import ssl
+import subprocess
 from urllib.parse import urlsplit
 
 KEYS = ('MEDIADOCK_MODE', 'MEDIADOCK_ORIGIN', 'MEDIADOCK_HTTP_PORT', 'MEDIADOCK_ADMIN_PORT',
-        'MEDIADOCK_TLS_PORT', 'MEDIADOCK_BIND', 'MEDIADOCK_ALLOW_HTTP')
+        'MEDIADOCK_TLS_PORT', 'MEDIADOCK_BIND', 'MEDIADOCK_ALLOW_HTTP',
+        'MEDIADOCK_ACME_METHOD', 'MEDIADOCK_ACME_PROVIDER')
 HOST = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 
 
 class DeployError(RuntimeError):
+    pass
+
+
+class Cancelled(Exception):
     pass
 
 
@@ -71,33 +79,47 @@ def read_settings(path):
     values.setdefault('MEDIADOCK_ALLOW_HTTP', '0')
     values.setdefault('MEDIADOCK_TLS_PORT', '18443')
     mode = values['MEDIADOCK_MODE']
-    if mode not in ('http', 'proxy', 'tls', 'local'):
+    if mode not in ('http', 'proxy', 'tls', 'auto', 'local'):
         raise DeployError('部署模式无效，请重新配置。')
     numbers = [port(values.get(key, '')) for key in ('MEDIADOCK_HTTP_PORT', 'MEDIADOCK_ADMIN_PORT')]
-    if mode == 'tls':
+    if mode in ('tls', 'auto'):
         numbers.append(port(values['MEDIADOCK_TLS_PORT']))
     if len(set(numbers)) != len(numbers):
         raise DeployError('应用、后台和 HTTPS 端口需要使用不同的端口号。')
     if mode == 'http':
-        if target.scheme != 'http' or values['MEDIADOCK_BIND'] != '0.0.0.0' or values['MEDIADOCK_ALLOW_HTTP'] != '1':
+        if target.scheme != 'http' or values['MEDIADOCK_ALLOW_HTTP'] != '1':
             raise DeployError('公网 HTTP 模式的绑定或协议配置不匹配。')
+        bind_address(values['MEDIADOCK_BIND'])
         if (target.port or 80) != numbers[0]:
             raise DeployError('浏览器地址中的 HTTP 端口需要与发布端口一致。')
     else:
         if values['MEDIADOCK_BIND'] != '127.0.0.1' or values['MEDIADOCK_ALLOW_HTTP'] != '0':
             raise DeployError('HTTPS 和本机模式的应用端口应仅绑定回环地址。')
-        if mode in ('proxy', 'tls') and target.scheme != 'https':
+        if mode in ('proxy', 'tls', 'auto') and target.scheme != 'https':
             raise DeployError('HTTPS 模式需要使用 https:// 地址。')
         if mode == 'local' and (target.scheme != 'http' or target.hostname not in ('127.0.0.1', 'localhost') or target.port != numbers[0]):
             raise DeployError('旧版本机配置无效，请重新运行 configure。')
-        if mode == 'tls' and (target.port or 443) != numbers[2]:
+        if mode in ('tls', 'auto') and (target.port or 443) != numbers[2]:
             raise DeployError('浏览器地址中的 HTTPS 端口需要与发布端口一致。')
+    if mode == 'auto':
+        from .acme import domain
+        domain(target.hostname)
+        method = values.get('MEDIADOCK_ACME_METHOD')
+        provider = values.get('MEDIADOCK_ACME_PROVIDER')
+        if method not in ('http', 'tls', 'dns'):
+            raise DeployError('自动 HTTPS 验证方式无效。')
+        if method == 'tls' and numbers[2] != 443:
+            raise DeployError('TLS 验证需要公网 HTTPS 端口 443。')
+        if method == 'http' and 80 in numbers:
+            raise DeployError('HTTP 验证需要独占公网端口 80，请为其他服务更换端口。')
+        if (method == 'dns' and provider not in ('cloudflare', 'alidns', 'tencentcloud')) or (method != 'dns' and provider != 'none'):
+            raise DeployError('DNS 验证服务商无效。')
     return values
 
 
 def save_settings(path, values):
     pending = path.with_name(path.name + '.pending')
-    pending.write_text(''.join(f'{key}={values[key]}\n' for key in KEYS))
+    pending.write_text(''.join(f'{key}={values[key]}\n' for key in KEYS if key in values))
     pending.chmod(0o600)
     try:
         read_settings(pending)
@@ -135,61 +157,108 @@ def suggested_host():
     return None
 
 
+def bind_address(value):
+    try:
+        address = ipaddress.IPv4Address(value)
+        if address.is_multicast or address == ipaddress.IPv4Address('255.255.255.255'):
+            raise ValueError
+        return str(address)
+    except ValueError as error:
+        raise DeployError('请输入有效的本机监听 IPv4，例如 127.0.0.1、0.0.0.0 或本机局域网 IP。') from error
+
+
+def selection(value, choices):
+    if value == '0':
+        raise Cancelled('已返回，当前配置保持不变。')
+    if value not in choices:
+        raise DeployError('请选择 ' + '、'.join(choices) + '，输入 0 返回。')
+    return value
+
+
 def wizard(hosted, available):
-    print('\nMediaDock 部署向导\n')
-    print('1  IP 或域名 + HTTP 端口直接访问\n   例如 http://203.0.113.10:18115，无需域名和证书，不使用 80/443。')
-    print('   HTTP 明文传输账号和密码，建议先用于受信任网络，正式使用可切换 HTTPS。\n')
-    print('2  使用已有的 HTTPS 反向代理\n   适合已安装宝塔、Nginx 或 Caddy。填写最终 HTTPS 地址，应用仅监听本机。')
-    print('   80/443 已被现有网站占用时，可给原反代增加站点，也可使用原反代支持的其他 HTTPS 端口。\n')
-    print('3  自带证书的独立 HTTPS 端口\n   例如 https://media.example.com:18443 或证书覆盖的 IP。')
-    print('   需要已有 PEM 证书和私钥，无需占用 80/443，向导会启动独立 TLS 服务。\n')
-    def mode_choice(value):
-        if value not in ('1', '2', '3'):
-            raise DeployError('请选择 1、2 或 3。')
-        return value
-    choice = ask('选择部署方式', '1', mode_choice)
-    values = dict(MEDIADOCK_MODE={'1': 'http', '2': 'proxy', '3': 'tls'}[choice],
-                  MEDIADOCK_ALLOW_HTTP='1' if choice == '1' else '0',
-                  MEDIADOCK_BIND='0.0.0.0' if choice == '1' else '127.0.0.1', MEDIADOCK_TLS_PORT='18443')
+    from .environment import detect, show
+    print('\nMediaDock 部署向导')
+    report = detect(available)
+    preferred = show(report)
+    print('\n请选择服务访问方式')
+    print('1  自动配置 HTTPS，有域名时推荐\n   自动申请和续期证书。支持 DNS 验证及其他 HTTPS 端口。\n   例如 https://media.example.com 或 https://media.example.com:18443\n')
+    print('2  使用已有 HTTPS 反向代理\n   适合已有宝塔、Nginx、Caddy 的服务器，可复用现有 443。\n   例如 https://media.example.com，安装后提供配置模板。\n')
+    print('3  自备证书的独立 HTTPS\n   提供 PEM 证书和私钥，端口可自选，不要求占用 80/443。\n   例如 https://media.example.com:18443\n')
+    print('4  HTTP 直接访问，仅供可信网络或临时测试\n   无需域名和证书，账号密码以明文传输。默认仅监听本机。\n   例如 http://127.0.0.1:18115，开放公网需明确确认。\n')
+    print('0  返回，保留当前配置\n')
+    choice = ask('选择部署方式', preferred, lambda value: selection(value, ('1', '2', '3', '4')))
+    values = dict(MEDIADOCK_MODE={'1': 'auto', '2': 'proxy', '3': 'tls', '4': 'http'}[choice],
+                  MEDIADOCK_ALLOW_HTTP='1' if choice == '4' else '0',
+                  MEDIADOCK_BIND='127.0.0.1', MEDIADOCK_TLS_PORT='18443')
     public_host = None
-    if choice in ('1', '3'):
-        public_host = ask('输入浏览器访问的服务器公网 IPv4 或已解析域名', suggested_host(), host)
-        print('请填写服务器控制台显示的公网 IP。内网 IP 只能在对应内网中访问。')
-    else:
-        target = ask('浏览器最终访问的 HTTPS 完整地址', validate=lambda value: origin(value.rstrip('/'), 'https').geturl())
-        values['MEDIADOCK_ORIGIN'] = target
+    if choice in ('3', '4'):
+        public_host = ask('浏览器访问的 IPv4 或已解析域名，不含协议和端口', '127.0.0.1' if choice == '4' else suggested_host(), host)
+        if choice == '4':
+            print('127.0.0.1 仅本机访问。局域网可填写本机内网 IP。0.0.0.0 将允许所有网卡接收连接。')
+            values['MEDIADOCK_BIND'] = ask('应用监听 IPv4', '127.0.0.1', bind_address)
+    elif choice == '2':
+        values['MEDIADOCK_ORIGIN'] = ask('浏览器最终访问的 HTTPS 完整地址', validate=lambda value: origin(value.rstrip('/'), 'https').geturl())
     used = set()
 
-    def request_port(prompt, default, bind, service):
+    def request_port(prompt, default, bind, service, exact=None):
         def validate(value):
+            if value == '0':
+                raise Cancelled('已返回，当前配置保持不变。')
             number = port(value)
+            if exact is not None and number != exact:
+                raise DeployError(f'此验证方式必须使用公网端口 {exact}。其他端口请返回选择 DNS 验证。')
             if number in used:
                 raise DeployError('此端口已用于本次部署的另一项服务，请换一个。')
             available(bind, number, service)
             return number
-        number = ask(prompt, default, validate)
+        if exact is None:
+            for candidate in (int(default), int(default) + 1, 19115, 19443):
+                try:
+                    validate(str(candidate))
+                    if candidate != int(default):
+                        print(f'默认端口 {default} 当前不可用，建议使用 {candidate}，也可填写其他空闲端口。')
+                    default = candidate
+                    break
+                except DeployError:
+                    continue
+        number = ask(prompt + '，输入 0 返回', default, validate)
         used.add(number)
         return str(number)
 
     values['MEDIADOCK_HTTP_PORT'] = request_port(
-        '浏览器直接访问的 HTTP 端口' if choice == '1' else '应用本机端口，提供给反代使用',
+        '浏览器直接访问的 HTTP 端口' if choice == '4' else '应用本机后端端口',
         18115, values['MEDIADOCK_BIND'], 'mediadock')
-    values['MEDIADOCK_ADMIN_PORT'] = request_port('PocketBase 本机管理端口，不对公网开放', 8090, '127.0.0.1', 'pocketbase')
-    if choice == '1':
+    values['MEDIADOCK_ADMIN_PORT'] = request_port('PocketBase 本机管理端口，无需对公网放行', 8090, '127.0.0.1', 'pocketbase')
+    if choice == '4':
         number = int(values['MEDIADOCK_HTTP_PORT'])
         values['MEDIADOCK_ORIGIN'] = f'http://{public_host}' + (f':{number}' if number != 80 else '')
+        if not ipaddress.ip_address(values['MEDIADOCK_BIND']).is_loopback:
+            print('警告，HTTP 会明文传输账号、密码和会话。正式公网使用请返回选择 HTTPS。')
+            ask('确认仍开放 HTTP 时请输入 HTTP，输入 0 返回', validate=lambda value: selection(value, ('HTTP',)))
+        else:
+            print('当前仅监听本机，远程浏览器需要 SSH 转发。选择 HTTPS 或重新配置监听地址后才能直接远程访问。')
     elif choice == '3':
-        values['MEDIADOCK_TLS_PORT'] = request_port('浏览器访问的 HTTPS 端口，80/443 被占用可用 18443', 18443, '0.0.0.0', 'tls')
+        from .certificates import inspect_certificate
+        values['MEDIADOCK_TLS_PORT'] = request_port('浏览器访问的 HTTPS 端口', 18443, '0.0.0.0', 'tls')
         number = int(values['MEDIADOCK_TLS_PORT'])
         values['MEDIADOCK_ORIGIN'] = f'https://{public_host}' + (f':{number}' if number != 443 else '')
-        certificate = ask('PEM 完整证书链文件的绝对路径', validate=lambda value: existing_file(value))
-        key = ask('PEM 私钥文件的绝对路径', validate=lambda value: existing_file(value))
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        try:
-            context.load_cert_chain(str(certificate), str(key))
-        except (OSError, ssl.SSLError) as error:
-            raise DeployError(f'证书或私钥不可用，配置未保存。{error}') from error
         tls = hosted / 'tls'
+        defaults = {}
+        try:
+            defaults = json.loads((tls / 'sources.json').read_text())
+        except (OSError, ValueError):
+            pass
+        while True:
+            certificate = ask('PEM 完整证书链文件的绝对路径', defaults.get('certificate') or (str(tls / 'cert.pem') if (tls / 'cert.pem').is_file() else None), existing_file)
+            key = ask('PEM 私钥文件的绝对路径', defaults.get('key') or (str(tls / 'key.pem') if (tls / 'key.pem').is_file() else None), existing_file)
+            try:
+                metadata = inspect_certificate(certificate, public_host, key)
+                break
+            except DeployError as error:
+                print(str(error) + ' 请重新选择文件，或按 Ctrl+C 返回。')
+        print(f'证书有效期至 {metadata["expires"]}，剩余 {metadata["days"]} 天。')
+        if metadata['days'] < 30:
+            print('证书将在 30 天内到期，请安排续期。自动管理证书可选择部署方式 1。')
         tls.mkdir(mode=0o700, exist_ok=True)
         tls.chmod(0o700)
         for source, name in ((certificate, 'cert.pem'), (key, 'key.pem')):
@@ -197,9 +266,14 @@ def wizard(hosted, available):
             if source.resolve() != destination.resolve():
                 shutil.copyfile(source, destination)
             destination.chmod(0o600)
+        (tls / 'sources.json').write_text(json.dumps({'certificate': str(certificate), 'key': str(key)}))
+        (tls / 'sources.json').chmod(0o600)
         (tls / 'Caddyfile').write_text('{\n  admin off\n  auto_https off\n}\n:8443 {\n  tls /certs/cert.pem /certs/key.pem\n  reverse_proxy mediadock:18115\n}\n')
+    elif choice == '1':
+        from .acme import configure
+        configure(hosted, values, request_port, report)
     save_settings(hosted / '.env', values)
-    print(f'\n已保存部署配置。浏览器地址为 {values["MEDIADOCK_ORIGIN"]}')
+    print(f'\n已保存待应用配置。浏览器地址为 {values["MEDIADOCK_ORIGIN"]}，验证成功后才会确认应用。')
     return values
 
 
@@ -215,4 +289,24 @@ def check_port(bind, number):
         try:
             probe.bind((bind, number))
         except OSError as error:
+            if error.errno == errno.EACCES and number < 1024:
+                # Docker publishes privileged ports using its daemon. The SSH user
+                # may lack direct bind permission even when Docker can bind them.
+                readable = False
+                busy = False
+                for name in ('/proc/net/tcp', '/proc/net/tcp6'):
+                    try:
+                        lines = Path(name).read_text().splitlines()[1:]
+                        readable = True
+                        busy |= any(len(parts := line.split()) > 3 and parts[3] == '0A'
+                                    and int(parts[1].rsplit(':', 1)[1], 16) == number for line in lines)
+                    except (OSError, ValueError):
+                        continue
+                try:
+                    published = subprocess.run(['docker', 'ps', '--format', '{{.Ports}}'], capture_output=True, text=True, timeout=5)
+                    busy |= f':{number}->' in published.stdout
+                    if readable and not busy and published.returncode == 0:
+                        return
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             raise DeployError(f'端口 {number} 无法绑定，可能已被占用或权限不足，请换一个端口。') from error

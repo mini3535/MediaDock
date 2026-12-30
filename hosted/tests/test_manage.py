@@ -63,7 +63,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(config['MEDIADOCK_ALLOW_HTTP'], '0')
 
     def test_http_mode_requires_matching_explicit_settings(self):
-        for key, value in (('MEDIADOCK_ALLOW_HTTP', '0'), ('MEDIADOCK_BIND', '127.0.0.1'), ('MEDIADOCK_ORIGIN', 'http://203.0.113.10:19000'), ('MEDIADOCK_ADMIN_PORT', '18115')):
+        for key, value in (('MEDIADOCK_ALLOW_HTTP', '0'), ('MEDIADOCK_BIND', 'not-an-ip'), ('MEDIADOCK_ORIGIN', 'http://203.0.113.10:19000'), ('MEDIADOCK_ADMIN_PORT', '18115')):
             with self.subTest(key=key), self.assertRaises(DeployError):
                 save_settings(self.path, values() | {key: value})
         self.assertFalse(self.path.exists())
@@ -86,7 +86,7 @@ class DeploymentTests(unittest.TestCase):
         def available(bind, number, service):
             if number == 18115:
                 raise DeployError('端口已被占用')
-        with patch('builtins.input', side_effect=['1', '203.0.113.10', '18115', '19115', '9090']):
+        with patch('builtins.input', side_effect=['4', '203.0.113.10', '0.0.0.0', '18115', '19115', '9090', 'HTTP']):
             config = wizard(self.hosted, available)
         self.assertEqual(config['MEDIADOCK_ORIGIN'], 'http://203.0.113.10:19115')
         self.assertEqual(config['MEDIADOCK_BIND'], '0.0.0.0')
@@ -145,16 +145,16 @@ class DeploymentTests(unittest.TestCase):
     def test_shortcut_created_before_configuration_failure(self):
         deployment = Mock(spec=Deployment)
         deployment.settings = self.path
-        deployment.configure.side_effect = DeployError('test configuration interrupted')
+        deployment.apply_configuration.side_effect = DeployError('test configuration interrupted')
         with patch('deployment.cli.Deployment', return_value=deployment), patch('sys.argv', ['manage.py', 'install']), patch('sys.stderr', io.StringIO()):
             with self.assertRaises(SystemExit):
                 main()
-        self.assertEqual([call[0] for call in deployment.method_calls], ['runtime', 'existing', 'shortcut', 'configure'])
+        self.assertEqual([call[0] for call in deployment.method_calls], ['runtime', 'existing', 'shortcut', 'apply_configuration'])
 
     def test_project_dns_validation(self):
         deployment = self.deployment()
         deployment.set_dns('223.5.5.5, 1.1.1.1')
-        self.assertEqual((self.hosted / 'compose.dns.yaml').read_text().count('dns: ["223.5.5.5", "1.1.1.1"]'), 3)
+        self.assertEqual((self.hosted / 'compose.dns.yaml').read_text().count('dns: ["223.5.5.5", "1.1.1.1"]'), 4)
         for value in ('127.0.0.1', 'localhost', '1.1.1.1;reboot', ''):
             with self.subTest(value=value), self.assertRaises(DeployError):
                 deployment.set_dns(value)

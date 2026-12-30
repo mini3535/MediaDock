@@ -18,7 +18,8 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .config import DeployError, ask, check_port, read_settings, wizard
+from .config import Cancelled, DeployError, ask, check_port, read_settings, wizard
+from .snapshots import Snapshot, configuration_lock
 
 HOSTED = Path(__file__).resolve().parents[1]
 PROJECT = 'mediadock-hosted'
@@ -59,6 +60,8 @@ class Deployment:
             command += ['--file', self.hosted / 'compose.dns.yaml']
         if self.values and self.values['MEDIADOCK_MODE'] == 'tls':
             command += ['--profile', 'tls']
+        if self.values and self.values['MEDIADOCK_MODE'] == 'auto':
+            command += ['--file', self.hosted / 'compose.auto.yaml', '--profile', 'auto']
         return run([*command, *arguments], env=environment(), **kwargs)
 
     def runtime(self):
@@ -90,7 +93,8 @@ class Deployment:
     def available(self, bind, number, service):
         for container in self.existing():
             labels = container['Config']['Labels']
-            if labels.get('com.docker.compose.service') != service:
+            owner = labels.get('com.docker.compose.service')
+            if owner != service and {owner, service} != {'tls', 'autohttps'}:
                 continue
             for bindings in (container.get('NetworkSettings', {}).get('Ports') or {}).values():
                 if any(item.get('HostPort') == str(number) for item in bindings or []):
@@ -109,7 +113,8 @@ class Deployment:
                 return
             print('\n镜像拉取失败，将尝试使用宿主机网络从源码构建，不修改 Docker 全局 DNS。', flush=True)
         configuration = json.loads(self.compose('config', '--format', 'json', capture=True).stdout)
-        for service in ('pocketbase', 'mediadock'):
+        services = ['pocketbase', 'mediadock'] + (['autohttps'] if self.values['MEDIADOCK_MODE'] == 'auto' else [])
+        for service in services:
             arguments = ['docker', 'buildx', 'build', '--allow', 'network.host', '--network', 'host',
                          '--load', '--progress', 'plain', '--target', service,
                          '--tag', configuration['services'][service]['image']]
@@ -119,28 +124,39 @@ class Deployment:
                 raise DeployError('镜像获取失败。请确认已安装 Docker Buildx，运行 mediadock doctor 检查 DNS 和出站网络。配置与账号数据已保留。')
 
     def launch(self):
-        if self.values['MEDIADOCK_MODE'] != 'tls':
-            # Explicitly remove an old TLS listener after changing modes. Volumes are retained.
-            self.compose('--profile', 'tls', 'rm', '-sf', 'tls')
+        # Recreate HTTPS listeners so changed bind-mounted configuration, secrets
+        # and restored files are loaded even when the Compose model is unchanged.
+        # Certificate, application and account volumes are retained.
+        self.compose('--profile', 'tls', '--profile', 'auto', 'rm', '-sf', 'tls', 'autohttps')
         if self.compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '150', check=False).returncode:
             self.compose('ps', '-a', check=False)
             self.compose('logs', '--tail', '40', check=False)
             raise DeployError('服务启动或健康检查失败。请查看以上日志。端口冲突可运行 mediadock configure 更换端口，网络错误可运行 mediadock doctor。')
-        for attempt in range(10):
+        deadline = time.monotonic() + 180
+        attempts = 90 if self.values['MEDIADOCK_MODE'] == 'auto' else 10
+        if self.values['MEDIADOCK_MODE'] == 'auto':
+            print('正在等待证书申请和 HTTPS 检查，最长约 3 分钟。DNS 验证还需要 TXT 记录传播。', flush=True)
+        for attempt in range(attempts):
             try:
                 self.verify_local()
                 break
             except ssl.SSLCertVerificationError as error:
-                raise DeployError('HTTPS 证书检查失败，请确认有效期、完整证书链及证书覆盖的域名或 IP 与浏览器地址一致。') from error
+                if self.values['MEDIADOCK_MODE'] != 'auto' or (attempt == attempts - 1 or time.monotonic() >= deadline):
+                    if self.values['MEDIADOCK_MODE'] == 'auto':
+                        self.compose('logs', '--tail', '40', 'autohttps', check=False)
+                    raise DeployError('HTTPS 证书检查失败，请确认有效期、完整证书链及证书覆盖的域名或 IP 与浏览器地址一致。') from error
+                time.sleep(2)
             except (OSError, http.client.HTTPException) as error:
-                if attempt == 9:
-                    raise DeployError('服务已启动，但网页仍无法连接。请运行 mediadock logs 检查应用和 TLS 服务。') from error
-                time.sleep(1)
+                if (attempt == attempts - 1 or time.monotonic() >= deadline):
+                    if self.values['MEDIADOCK_MODE'] == 'auto':
+                        self.compose('logs', '--tail', '40', 'autohttps', check=False)
+                    raise DeployError('服务已启动，但网页仍无法连接或证书尚未申请成功。请检查域名 A/AAAA、云安全组、验证端口或 DNS API 权限，再运行 mediadock logs。') from error
+                time.sleep(2 if self.values['MEDIADOCK_MODE'] == 'auto' else 1)
 
     def verify_local(self):
         target = urlsplit(self.values['MEDIADOCK_ORIGIN'])
-        if self.values['MEDIADOCK_MODE'] == 'tls':
-            context = ssl.create_default_context(cafile=str(self.hosted / 'tls/cert.pem'))
+        if self.values['MEDIADOCK_MODE'] in ('tls', 'auto'):
+            context = ssl.create_default_context(cafile=str(self.hosted / 'tls/cert.pem')) if self.values['MEDIADOCK_MODE'] == 'tls' else ssl.create_default_context()
             connection = socket.create_connection(('127.0.0.1', int(self.values['MEDIADOCK_TLS_PORT'])), timeout=8)
             try:
                 with context.wrap_socket(connection, server_hostname=target.hostname) as secured:
@@ -197,7 +213,7 @@ class Deployment:
                 raise ValueError
         except ValueError as error:
             raise DeployError('请输入 1–3 个可从容器访问的 DNS IP 地址，不能使用 127.0.0.1 等回环地址。') from error
-        content = 'services:\n' + ''.join(f'  {service}:\n    dns: {json.dumps(addresses)}\n' for service in ('mediadock', 'pocketbase', 'tls'))
+        content = 'services:\n' + ''.join(f'  {service}:\n    dns: {json.dumps(addresses)}\n' for service in ('mediadock', 'pocketbase', 'tls', 'autohttps'))
         (self.hosted / 'compose.dns.yaml').write_text(content)
         print('本项目 DNS 已保存。')
 
@@ -244,6 +260,7 @@ class Deployment:
                 self.compose('start', *running)
         return archive
 
+    @configuration_lock
     def update(self):
         if run(['git', '-C', self.root, 'status', '--porcelain', '--untracked-files=no'], capture=True).stdout.strip():
             raise DeployError('仓库有本地代码修改，请先保存修改后更新。')
@@ -276,9 +293,15 @@ class Deployment:
 
     def firewall(self):
         mode = self.values['MEDIADOCK_MODE']
-        if mode in ('local', 'proxy'):
+        if mode in ('local', 'proxy') or (mode == 'http' and self.values['MEDIADOCK_BIND'].startswith('127.')):
             return
-        number = self.values['MEDIADOCK_TLS_PORT' if mode == 'tls' else 'MEDIADOCK_HTTP_PORT']
+        numbers = [self.values['MEDIADOCK_TLS_PORT' if mode in ('tls', 'auto') else 'MEDIADOCK_HTTP_PORT']]
+        if mode == 'auto' and self.values['MEDIADOCK_ACME_METHOD'] == 'http':
+            numbers.append('80')
+        for number in numbers:
+            self.firewall_port(number)
+
+    def firewall_port(self, number):
         print(f'\n公网需要放行 TCP {number}。请同时检查云服务器控制台的安全组/防火墙入站规则。')
         print('PocketBase 管理端口仅供本机使用，无需对公网放行。')
         if not sys.stdin.isatty():
@@ -300,17 +323,28 @@ class Deployment:
         print(f'\n浏览器访问地址  {v["MEDIADOCK_ORIGIN"]}')
         if v['MEDIADOCK_MODE'] == 'http':
             print('访问方式为 HTTP 明文。发送密码前请确认网络可信，正式使用建议切换 HTTPS。')
+            print(f'应用监听地址  {v["MEDIADOCK_BIND"]}:{v["MEDIADOCK_HTTP_PORT"]}')
+            if v['MEDIADOCK_BIND'].startswith('127.'):
+                print('当前仅本机可连接。远程访问需要 SSH 转发，或运行 mediadock configure 改用 HTTPS。')
         elif v['MEDIADOCK_MODE'] == 'proxy':
-            print(f'需要在已有反代中配置 HTTPS 站点，后端地址为 http://127.0.0.1:{v["MEDIADOCK_HTTP_PORT"]}')
-            print('请保留 Host 和 Origin 请求头。反代配置好后浏览器才能访问以上地址。')
+            print(f'已有 HTTPS 反代应指向本机后端 http://127.0.0.1:{v["MEDIADOCK_HTTP_PORT"]}')
+            print('请保留 Host 和 Origin 请求头。运行 mediadock proxy-check 检查当前对外地址。')
             print('如原有 443 已服务其他域名，可在同一反代增加站点。如使用其他 HTTPS 端口，站点地址也需要带端口。')
+        elif v['MEDIADOCK_MODE'] == 'auto':
+            print('已启用自动 HTTPS，Caddy 持续管理和续期证书。')
+            print('验证方式  ' + v['MEDIADOCK_ACME_METHOD'] + '，DNS 服务商  ' + v['MEDIADOCK_ACME_PROVIDER'])
+            print('证书保存在独立 certificates 数据卷，更新和重启会保留。请保持验证条件长期可用。')
         elif v['MEDIADOCK_MODE'] == 'tls':
-            print('独立 HTTPS 服务已启用，证书已复制到 hosted/tls。证书续期后运行 mediadock configure 重新导入。')
+            print('独立 HTTPS 服务已启用。原证书续期后可运行 mediadock cert-sync 检查并重载，无需重启应用。')
         else:
-            print('当前保留旧版 SSH 本机模式。需要公网 IP+端口直连时，运行 mediadock configure 后选择 1。')
+            print('当前保留旧版 SSH 本机模式。需要公网 IP+端口直连时，运行 mediadock configure 后选择 4，并明确确认 HTTP 风险。')
         print('\n首次开户或成员管理  mediadock users\n运行诊断  mediadock doctor\n更换地址或端口  mediadock configure\n完整更新  mediadock update\n账号备份  mediadock backup')
         print('管理员用邮箱登录网页，首次登录修改邮箱和密码。成员用管理员创建的用户名登录。')
         print(f'PocketBase 高级后台仅限本机  http://127.0.0.1:{v["MEDIADOCK_ADMIN_PORT"]}/_/')
+        if v['MEDIADOCK_MODE'] == 'proxy':
+            print(f'反代配置示例目录  {self.hosted / "proxy"}，运行 mediadock proxy 查看说明。')
+            print('反代配置后运行 mediadock proxy-check 验证。')
+        print('访问方式管理  mediadock access\n恢复上一次配置  mediadock restore\n证书状态  mediadock cert-status')
         print(f'项目安装目录  {self.root}')
         print(f'完整管理命令  sh {shlex.quote(str(self.hosted / "manage.sh"))}')
         print('外部连通性仍需从自己的浏览器确认，尤其是云安全组、域名解析和已有反代。')
@@ -331,15 +365,223 @@ class Deployment:
 
     def start(self, source=False):
         self.acquire(source=source)
+        self.validate_configuration()
+        if self.values['MEDIADOCK_MODE'] == 'auto':
+            self.firewall()
         self.launch()
         self.runtime_dns()
+
+
+    def validate_configuration(self):
+        mode = self.values['MEDIADOCK_MODE']
+        if mode in ('tls', 'auto'):
+            service = 'tls' if mode == 'tls' else 'autohttps'
+            configuration = '/etc/caddy/Caddyfile' if mode == 'tls' else '/etc/mediadock/Caddyfile'
+            self.compose('run', '--rm', '--no-deps', '-T', service, 'validate', '--config', configuration, '--adapter', 'caddyfile')
+
+    @configuration_lock
+    def apply_configuration(self, *, restore=False, install=False):
+        previous = self.hosted / 'state/configuration/previous'
+        if restore and not (previous / '.env').is_file():
+            raise DeployError('未找到可恢复的上一次配置。')
+        if restore:
+            self.existing()
+        snapshot = Snapshot(self.hosted)
+        had_settings = self.settings.is_file()
+        applied = False
+        try:
+            if restore:
+                Snapshot.restore(self.hosted, previous)
+            else:
+                self.configure()
+            self.load()
+            if self.values['MEDIADOCK_MODE'] == 'proxy':
+                from .proxy import generate
+                generate(self.hosted, self.values)
+            self.acquire(source=os.getenv('MEDIADOCK_BUILD_FROM_SOURCE') == '1')
+            self.validate_configuration()
+            self.firewall()
+            applied = True
+            self.launch()
+        except (Exception, KeyboardInterrupt) as original:
+            if had_settings:
+                if applied:
+                    # Remove only this project's HTTPS listeners before restoring ports.
+                    self.compose('--profile', 'tls', '--profile', 'auto', 'rm', '-sf', 'tls', 'autohttps', check=False)
+                Snapshot.restore(self.hosted, snapshot.directory)
+                self.load()
+                if applied:
+                    try:
+                        self.launch()
+                    except (DeployError, OSError) as rollback_error:
+                        raise DeployError(f'新配置失败，原配置文件已恢复，但服务恢复失败。配置备份保留在 {snapshot.directory}。请检查 Docker 和端口。') from rollback_error
+                snapshot.discard()
+                print('已恢复原部署配置，账号和数据卷保持不变。')
+            else:
+                # Keep a complete first-install configuration for an immediate retry.
+                if not self.settings.is_file():
+                    Snapshot.restore(self.hosted, snapshot.directory)
+                snapshot.discard()
+                print('首次安装尚未完成。已保存的配置和账号卷会保留，可重新运行安装入口继续。')
+            raise original
+        if had_settings:
+            snapshot.commit()
+        else:
+            snapshot.discard()
+        self.runtime_dns()
+        if self.values['MEDIADOCK_MODE'] == 'proxy':
+            try:
+                self.proxy_check()
+            except (OSError, DeployError, http.client.HTTPException) as error:
+                print(f'本机应用已就绪，外部反代仍需配置或检查。{error}')
+        if install:
+            self.initial_admin()
+        self.info()
+        print('部署配置已验证并应用。')
+
+    def proxy(self):
+        if self.values['MEDIADOCK_MODE'] != 'proxy':
+            raise DeployError('当前未选择已有反向代理模式，可运行 mediadock configure 切换。')
+        from .proxy import generate
+        directory = generate(self.hosted, self.values)
+        print((directory / 'README.txt').read_text())
+        print(f'配置示例保存于 {directory}')
+
+    def proxy_check(self):
+        target = urlsplit(self.values['MEDIADOCK_ORIGIN'])
+        connection = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=10)
+        try:
+            connection.request('GET', '/', headers={'Host': target.netloc})
+            response = connection.getresponse()
+            if response.status != 200 or b'MediaDock' not in response.read(65536):
+                raise DeployError('HTTPS 地址未返回 MediaDock，请检查该域名的站点、转发目标和 Host 请求头。')
+            connection.request('GET', '/api/me', headers={'Host': target.netloc})
+            response = connection.getresponse()
+            if response.status != 401:
+                raise DeployError('页面可以打开，但登录接口响应异常，请检查 /api/ 的代理规则。')
+            print('服务器访问该 HTTPS 地址及登录接口检查通过。请再从自己的浏览器验证公网连接。')
+        finally:
+            connection.close()
+
+    def certificate_status(self):
+        from .certificates import inspect_certificate
+        mode = self.values['MEDIADOCK_MODE']
+        if mode == 'tls':
+            result = inspect_certificate(self.hosted / 'tls/cert.pem', urlsplit(self.values['MEDIADOCK_ORIGIN']).hostname,
+                                         self.hosted / 'tls/key.pem')
+            print(f'证书有效期至 {result["expires"]}，剩余 {result["days"]} 天。')
+            if result['days'] < 30:
+                print('到期提醒，请安排续期并运行 mediadock cert-sync。')
+        elif mode == 'auto':
+            print('证书由 Caddy 自动申请并续期，证书和 ACME 账号存储在 certificates 数据卷。')
+            target = urlsplit(self.values['MEDIADOCK_ORIGIN'])
+            with socket.create_connection(('127.0.0.1', int(self.values['MEDIADOCK_TLS_PORT'])), timeout=8) as connection:
+                with ssl.create_default_context().wrap_socket(connection, server_hostname=target.hostname) as secured:
+                    certificate = secured.getpeercert()
+                    days = max(0, int((ssl.cert_time_to_seconds(certificate['notAfter']) - time.time()) // 86400))
+                    print(f'当前证书有效期至 {certificate["notAfter"]}，剩余 {days} 天。')
+                    if days < 30:
+                        print('证书有效期不足 30 天，请检查 mediadock logs 中是否有续期错误。')
+        elif mode == 'proxy':
+            print('证书由已有反向代理负责，请在对应面板检查续期。可运行 mediadock proxy-check 检查当前 HTTPS 连接。')
+        else:
+            print('当前使用 HTTP，未启用传输加密。')
+
+    @configuration_lock
+    def sync_certificate(self):
+        if self.values['MEDIADOCK_MODE'] != 'tls':
+            print('当前未使用自备证书模式，无需同步。自动 HTTPS 模式由 Caddy 自行续期。')
+            return
+        from .certificates import inspect_certificate
+        directory = self.hosted / 'tls'
+        try:
+            sources = json.loads((directory / 'sources.json').read_text())
+            certificate, key = Path(sources['certificate']), Path(sources['key'])
+        except (OSError, ValueError, KeyError) as error:
+            raise DeployError('旧安装未记录证书源路径，请运行 mediadock configure 重新导入一次。') from error
+        inspect_certificate(certificate, urlsplit(self.values['MEDIADOCK_ORIGIN']).hostname, key)
+        changed = any(source.read_bytes() != (directory / name).read_bytes() for source, name in ((certificate, 'cert.pem'), (key, 'key.pem')))
+        if not changed:
+            print('证书未变化，无需重载。')
+            self.certificate_status()
+            return
+        snapshot = Snapshot(self.hosted)
+        try:
+            for source, name in ((certificate, 'cert.pem'), (key, 'key.pem')):
+                if source.resolve() != (directory / name).resolve():
+                    shutil.copyfile(source, directory / name)
+                (directory / name).chmod(0o600)
+            self.validate_configuration()
+            self.compose('restart', 'tls')
+            self.launch()
+        except (Exception, KeyboardInterrupt):
+            Snapshot.restore(self.hosted, snapshot.directory)
+            self.compose('restart', 'tls', check=False)
+            snapshot.discard()
+            raise
+        snapshot.commit()
+        print('续期证书已重新加载，应用和账号数据保持不变。')
+        self.certificate_status()
+
+    def watch_certificate(self):
+        from .timers import MARKER, units
+        if self.values['MEDIADOCK_MODE'] != 'tls':
+            raise DeployError('定时同步用于自备证书模式。自动 HTTPS 已自带持续续期。')
+        if os.geteuid() != 0 or not shutil.which('systemctl'):
+            raise DeployError('安装定时同步需要 root 和 systemd。也可以把 mediadock cert-sync 放入你现有 ACME 客户端的续期部署钩子。')
+        run(['systemctl', 'show', '--property=Version', '--value'], capture=True)
+        directory = Path('/etc/systemd/system')
+        configuration = units(self.hosted)
+        for name in configuration:
+            target = directory / name
+            if target.exists() and not target.read_text().startswith(MARKER):
+                raise DeployError(f'{target} 已存在且不属于本项目，未覆盖。可使用现有续期钩子执行 mediadock cert-sync。')
+        self.sync_certificate()
+        for name, content in configuration.items():
+            (directory / name).write_text(content)
+            (directory / name).chmod(0o644)
+        run(['systemctl', 'daemon-reload'])
+        run(['systemctl', 'enable', '--now', 'mediadock-cert-sync.timer'])
+        print('已启用每小时证书同步。外部续期工具更新原 PEM 文件后，会检查域名、有效期和私钥，再重载 HTTPS 服务。')
+        print('查看任务  systemctl list-timers mediadock-cert-sync.timer')
+        print('取消任务  systemctl disable --now mediadock-cert-sync.timer')
+
+    def access(self):
+        while True:
+            self.info()
+            self.compose('ps', '-a')
+            try:
+                self.certificate_status()
+            except (DeployError, OSError, ssl.SSLError) as error:
+                print(f'证书检查提示  {error}')
+            print('\n1 修改访问方式、域名或端口\n2 查看反代配置\n3 检测 HTTPS 访问\n4 同步续期证书\n5 恢复上一次配置\n6 开启自备证书定时同步，需要 root 和 systemd\n0 返回')
+            choice = ask('选择', '0')
+            if choice == '0':
+                return
+            try:
+                if choice == '1':
+                    self.apply_configuration()
+                elif choice == '2':
+                    self.proxy()
+                elif choice == '3':
+                    self.proxy_check()
+                elif choice == '4':
+                    self.sync_certificate()
+                elif choice == '5':
+                    self.apply_configuration(restore=True)
+                elif choice == '6':
+                    self.watch_certificate()
+                else:
+                    print('请选择菜单中的数字。')
+            except Cancelled as error:
+                print(str(error))
 
 
 def main():
     os.umask(0o077)
     action = sys.argv[1] if len(sys.argv) == 2 else 'menu' if len(sys.argv) == 1 else ''
     actions = ('install', 'menu', 'info', 'status', 'logs', 'start', 'restart', 'stop', 'update', 'backup',
-               'configure', 'users', 'setup', 'doctor', 'dns', 'build')
+               'configure', 'users', 'setup', 'doctor', 'dns', 'build', 'access', 'restore', 'proxy', 'proxy-check', 'cert-status', 'cert-sync', 'cert-watch')
     if action in ('help', '--help', '-h'):
         print('用法  mediadock [' + '|'.join(actions) + ']')
         return
@@ -353,26 +595,38 @@ def main():
             deployment.existing()
             deployment.shortcut()
         legacy = deployment.settings.exists() and 'MEDIADOCK_MODE=' not in deployment.settings.read_text()
-        if action == 'configure' or (action == 'install' and (not deployment.settings.exists() or legacy)):
-            deployment.configure()
+        if action in ('configure', 'restore') or (action == 'install' and (not deployment.settings.exists() or legacy)):
+            deployment.apply_configuration(restore=action == 'restore', install=action == 'install')
+            return
         deployment.load()
         deployment.existing()
         if action == 'menu':
             deployment.info()
-            print('\n1 查看状态  2 查看日志  3 启动  4 重启  5 更新\n6 账号管理  7 更换部署方式或端口  8 备份  9 网络诊断  0 退出')
+            print('\n1 查看状态  2 查看日志  3 启动  4 重启  5 更新\n6 账号管理  7 访问方式管理  8 备份  9 网络诊断  0 退出')
             choice = ask('选择', '0')
             action = {'1': 'status', '2': 'logs', '3': 'start', '4': 'restart', '5': 'update', '6': 'users',
-                      '7': 'configure', '8': 'backup', '9': 'doctor', '0': 'info'}.get(choice)
+                      '7': 'access', '8': 'backup', '9': 'doctor', '0': 'info'}.get(choice)
             if not action:
                 raise DeployError('请选择菜单中的数字。')
-            if action == 'configure':
-                deployment.configure()
-        if action in ('install', 'start', 'build', 'configure'):
+        if action in ('install', 'start', 'build'):
             deployment.start(source=action == 'build' or os.getenv('MEDIADOCK_BUILD_FROM_SOURCE') == '1')
             if action == 'install':
                 deployment.initial_admin()
-            deployment.firewall()
+            if deployment.values['MEDIADOCK_MODE'] != 'auto':
+                deployment.firewall()
             deployment.info()
+        elif action == 'access':
+            deployment.access()
+        elif action == 'proxy':
+            deployment.proxy()
+        elif action == 'proxy-check':
+            deployment.proxy_check()
+        elif action == 'cert-status':
+            deployment.certificate_status()
+        elif action == 'cert-sync':
+            deployment.sync_certificate()
+        elif action == 'cert-watch':
+            deployment.watch_certificate()
         elif action == 'restart':
             deployment.compose('restart')
             deployment.launch()
@@ -397,6 +651,8 @@ def main():
             deployment.runtime_dns(diagnose=True)
         else:
             deployment.info()
+    except Cancelled as error:
+        print(str(error))
     except KeyboardInterrupt:
         raise SystemExit('\n操作已取消，现有配置和账号卷会保留。')
     except (DeployError, OSError, ValueError, ssl.SSLError) as error:

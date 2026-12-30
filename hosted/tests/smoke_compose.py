@@ -94,7 +94,7 @@ def main():
         return result.stdout
 
     print('Testing public IP + HTTP installation.', flush=True)
-    installation = manage('install', f'1\n{address}\n18115\n8090\n')
+    installation = manage('install', f'4\n{address}\n0.0.0.0\n18115\n8090\nHTTP\n')
     if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
         assert '将尝试使用宿主机网络从源码构建' not in installation
     deployment.load()
@@ -161,7 +161,7 @@ def main():
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
         for bindings in details['NetworkSettings']['Ports'].values():
             assert all(item['HostIp'] == binding for item in bindings or [])
-    app_image = 'ghcr.io/mini3535/mediadock-app:v0.3.0'
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.4.0'
     code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')
@@ -180,7 +180,7 @@ def main():
     with occupied_web_ports(app_image) as fixture:
         assert_web_ports_occupied(app_image)
         # The occupied port must be rejected and the next answer accepted.
-        configuration = manage('configure', f'1\n{address}\n80\n19115\n9090\n')
+        configuration = manage('configure', f'4\n{address}\n0.0.0.0\n80\n19115\n9090\nHTTP\n')
         assert '端口 80 无法绑定' in configuration
         deployment.load()
         site = deployment.values['MEDIADOCK_ORIGIN']
@@ -223,7 +223,7 @@ def main():
                         time.sleep(.5)
             finally:
                 subprocess.run(['docker', 'rm', '-f', proxy], check=False, stdout=subprocess.DEVNULL)
-        manage('configure', f'1\n{address}\n19115\n9090\n')
+        manage('configure', f'4\n{address}\n0.0.0.0\n19115\n9090\nHTTP\n')
         deployment.load()
         login(deployment.values['MEDIADOCK_ORIGIN'])
         result, _ = request(deployment.values['MEDIADOCK_ORIGIN'] + '/api/login',
@@ -232,6 +232,10 @@ def main():
         assert result == {'name': email, 'role': 'admin', 'setup_required': False}
         assert not deployment.compose('--profile', 'tls', 'ps', '-q', 'tls', capture=True).stdout.strip()
         assert_web_ports_occupied(app_image)
+
+    from smoke_acme import test_automatic_https
+    test_automatic_https(deployment, manage, password)
+    login(deployment.values['MEDIADOCK_ORIGIN'])
 
     if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
         print('Testing update while retaining member credentials.', flush=True)

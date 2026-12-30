@@ -22,3 +22,6 @@ hosted/.env.pending
 # 证书
 *.pem
 *.key
+hosted/acme/
+hosted/compose.auto.yaml
+hosted/proxy/

@@ -16,7 +16,7 @@ x-service: &service
 services:
   pocketbase:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-pocketbase:${MEDIADOCK_IMAGE_TAG:-v0.3.0}
+    image: ghcr.io/mini3535/mediadock-pocketbase:${MEDIADOCK_IMAGE_TAG:-v0.4.0}
     ports:
       - '127.0.0.1:${MEDIADOCK_ADMIN_PORT:-8090}:8090'
     volumes:
@@ -30,7 +30,7 @@ services:
 
   mediadock:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.3.0}
+    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.4.0}
     depends_on:
       pocketbase:
         condition: service_healthy
@@ -70,6 +70,23 @@ services:
       - /config:rw,nosuid,nodev,noexec,size=8m,mode=1777
       - /data:rw,nosuid,nodev,noexec,size=8m,mode=1777
 
+  autohttps:
+    <<: *service
+    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.4.0}-caddy
+    user: '${MEDIADOCK_TLS_UID:-0}:${MEDIADOCK_TLS_GID:-0}'
+    profiles: [auto]
+    depends_on:
+      mediadock:
+        condition: service_healthy
+    volumes:
+      - ./acme:/etc/mediadock:ro
+      - certificates:/data
+      - caddy_config:/config
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+
 volumes:
   pocketbase:
   cache:
+  certificates:
+  caddy_config:

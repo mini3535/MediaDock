@@ -27,3 +27,16 @@ COPY mediadock ./mediadock
 RUN chmod -R a+rX /app
 USER 10001:10001
 CMD ["python", "-m", "uvicorn", "mediadock.app:app", "--host", "0.0.0.0", "--port", "18115", "--workers", "1", "--limit-concurrency", "80", "--timeout-graceful-shutdown", "20", "--no-proxy-headers", "--no-access-log"]
+
+FROM caddy:2.11.9-builder AS caddy-build
+RUN xcaddy build v2.11.9 \
+    --with github.com/caddy-dns/cloudflare@v0.2.4 \
+    --with github.com/caddy-dns/alidns@v1.0.29 \
+    --with github.com/caddy-dns/tencentcloud@v0.4.3
+
+FROM caddy:2.11.9-alpine AS autohttps
+COPY --from=caddy-build /usr/bin/caddy /usr/bin/caddy
+COPY caddy/entrypoint.sh /usr/local/bin/mediadock-caddy
+RUN chmod 0755 /usr/local/bin/mediadock-caddy && chmod 1777 /data /config
+ENTRYPOINT ["/usr/local/bin/mediadock-caddy"]
+CMD ["run", "--config", "/etc/mediadock/Caddyfile", "--adapter", "caddyfile"]

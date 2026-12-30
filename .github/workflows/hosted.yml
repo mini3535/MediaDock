@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_VERSION: v0.3.0
+  IMAGE_VERSION: v0.4.0
 
 jobs:
   compose:
@@ -32,7 +32,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check scripts and configuration tests
@@ -40,6 +40,8 @@ jobs:
         run: |
           sh -n install.sh
           sh -n manage.sh
+          sh -n caddy/entrypoint.sh
+          python3 -m unittest discover -s tests -p 'test_access.py' -v
           python3 -m unittest discover -s tests -p 'test_install.py' -v
           python3 -m unittest discover -s tests -p 'test_fetch.py' -v
           python3 -m unittest discover -s tests -p 'test_manage.py' -v
@@ -59,10 +61,13 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for image in mediadock-app mediadock-pocketbase; do
-            docker tag "ghcr.io/mini3535/$image:$IMAGE_VERSION" "ghcr.io/mini3535/$image:$IMAGE_VERSION-$ARCH"
+          for flavor in app pocketbase caddy; do
+            image="mediadock-$flavor"
+            suffix=""
+            if [ "$flavor" = caddy ]; then image=mediadock-app; suffix=-caddy; fi
+            docker tag "ghcr.io/mini3535/$image:$IMAGE_VERSION$suffix" "ghcr.io/mini3535/$image:$IMAGE_VERSION$suffix-$ARCH"
             for attempt in 1 2 3; do
-              docker push "ghcr.io/mini3535/$image:$IMAGE_VERSION-$ARCH" && break
+              docker push "ghcr.io/mini3535/$image:$IMAGE_VERSION$suffix-$ARCH" && break
               [ "$attempt" -lt 3 ] || exit 1
               sleep 5
             done
@@ -71,12 +76,12 @@ jobs:
         if: always()
         working-directory: hosted
         run: |
-          docker compose --profile tls ps -a
-          docker compose --profile tls logs --no-color --tail 40
+          docker compose --profile tls --profile auto ps -a
+          docker compose --profile tls --profile auto logs --no-color --tail 40
       - name: Remove disposable test volumes
         if: always()
         working-directory: hosted
-        run: docker compose --profile tls down --volumes
+        run: docker compose --profile tls --profile auto down --volumes
 
   publish:
     needs: compose
@@ -91,9 +96,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for image in mediadock-app mediadock-pocketbase; do
-            docker buildx imagetools create --tag "ghcr.io/mini3535/$image:$IMAGE_VERSION" --tag "ghcr.io/mini3535/$image:latest" \
-              "ghcr.io/mini3535/$image:$IMAGE_VERSION-amd64" "ghcr.io/mini3535/$image:$IMAGE_VERSION-arm64"
+          for flavor in app pocketbase caddy; do
+            image="mediadock-$flavor"
+            suffix=""
+            if [ "$flavor" = caddy ]; then image=mediadock-app; suffix=-caddy; fi
+            docker buildx imagetools create --tag "ghcr.io/mini3535/$image:$IMAGE_VERSION$suffix" --tag "ghcr.io/mini3535/$image:latest$suffix" \
+              "ghcr.io/mini3535/$image:$IMAGE_VERSION$suffix-amd64" "ghcr.io/mini3535/$image:$IMAGE_VERSION$suffix-arm64"
           done
 
   verify:
@@ -117,6 +125,6 @@ jobs:
         if: always()
         working-directory: hosted
         run: |
-          docker compose --profile tls ps -a
-          docker compose --profile tls logs --no-color --tail 40
-          docker compose --profile tls down --volumes
+          docker compose --profile tls --profile auto ps -a
+          docker compose --profile tls --profile auto logs --no-color --tail 40
+          docker compose --profile tls --profile auto down --volumes
