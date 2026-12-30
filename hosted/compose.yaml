@@ -1,0 +1,59 @@
+name: mediadock-hosted
+
+x-service: &service
+  init: true
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ['/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777']
+  logging:
+    driver: local
+    options:
+      max-size: 5m
+      max-file: '3'
+
+services:
+  pocketbase:
+    <<: *service
+    build:
+      context: .
+      target: pocketbase
+    ports:
+      - '127.0.0.1:${MEDIADOCK_ADMIN_PORT:-8090}:8090'
+    volumes:
+      - pocketbase:/data
+    healthcheck:
+      test: ['CMD', 'python', '-c', "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/api/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+  mediadock:
+    <<: *service
+    build:
+      context: .
+      target: mediadock
+    depends_on:
+      pocketbase:
+        condition: service_healthy
+    environment:
+      MEDIADOCK_ORIGIN: '${MEDIADOCK_ORIGIN:-http://127.0.0.1:18115}'
+      MEDIADOCK_POCKETBASE: http://pocketbase:8090
+      MEDIADOCK_DATA: /data
+    ports:
+      - '127.0.0.1:${MEDIADOCK_HTTP_PORT:-18115}:18115'
+    volumes:
+      - cache:/data
+    stop_grace_period: 25s
+    healthcheck:
+      test: ['CMD', 'python', '-c', "import os; from urllib.parse import urlsplit; from urllib.request import Request, urlopen; urlopen(Request('http://127.0.0.1:18115/', headers={'Host': urlsplit(os.environ['MEDIADOCK_ORIGIN']).netloc}), timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+
+volumes:
+  pocketbase:
+  cache:

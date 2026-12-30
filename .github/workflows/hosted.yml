@@ -1,0 +1,39 @@
+name: Hosted deployment
+
+on:
+  push:
+    branches: [main]
+    paths: ['hosted/**', '.github/workflows/hosted.yml']
+  pull_request:
+    paths: ['hosted/**', '.github/workflows/hosted.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check shell syntax
+        run: |
+          sh -n hosted/install.sh
+          sh -n hosted/manage.sh
+      - name: Install from an empty configuration
+        run: printf '\n\n\n' | sh hosted/manage.sh install > /tmp/mediadock-install.log
+      - name: Check accounts, restart and backup
+        env:
+          MEDIADOCK_DISPOSABLE_TEST: '1'
+        run: python3 hosted/tests/smoke_compose.py
+      - name: Show service status and logs
+        if: always()
+        working-directory: hosted
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail 40
+      - name: Remove disposable test volumes
+        if: always()
+        working-directory: hosted
+        run: docker compose down --volumes

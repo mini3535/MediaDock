@@ -24,9 +24,10 @@ class AuthUnavailable(Exception):
 class PocketBase:
     def __init__(self, address):
         parsed = urlsplit(address)
-        if (parsed.scheme != 'http' or parsed.hostname != '127.0.0.1' or
+        if (parsed.scheme != 'http' or
+                (parsed.hostname != '127.0.0.1' and address != 'http://pocketbase:8090') or
                 not parsed.port or parsed.path or parsed.query or parsed.fragment or parsed.username is not None):
-            raise ValueError('MEDIADOCK_POCKETBASE 必须是 127.0.0.1 上的 HTTP 地址，含端口。')
+            raise ValueError('MEDIADOCK_POCKETBASE 必须是本机 HTTP 地址或 Compose 内部地址。')
         self.http = httpx.AsyncClient(base_url=address, timeout=3.0, trust_env=False,
                                       limits=httpx.Limits(max_connections=16))
 

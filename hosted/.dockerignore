@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!requirements.txt
+!mediadock/
+!mediadock/**
+mediadock/**/__pycache__/
+!pocketbase/
+!pocketbase/hooks/
+!pocketbase/hooks/*.pb.js
+!pocketbase/migrations/
+!pocketbase/migrations/*.js
+!pocketbase/serve.py
+**/._*
+**/*.pyc

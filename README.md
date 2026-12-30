@@ -4,6 +4,20 @@
 
 托管版使用 PocketBase 管理成员。管理员开户，成员登录后提交公开 MP4 下载任务，只能查看自己的任务和文件。仓库保留了 [Angasky/x-download](https://github.com/Angasky/x-download) 的本地版和原有用法，见下方说明。
 
+## 快速部署 MediaDock 托管版
+
+在 Linux amd64 / arm64 服务器上准备好 **Docker Engine 28.0.0+、Docker Compose 插件 2.24.0+、Git 和 curl**，通过 SSH 登录服务器后复制运行。
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
+~~~
+
+安装器会下载项目、构建并启动 MediaDock 和 PocketBase，再显示站点、管理后台、首次创建管理员的链接以及维护命令。默认安装到 `~/mediadock`，也可以在命令末尾加安装目录。
+
+按提示选择「本机或 SSH 隧道」或「已有 HTTPS 反代」。没有域名可以先用 SSH 隧道试用。给朋友使用时，选择已有 HTTPS 反代并填入站点域名，再把宝塔、Nginx 或 Caddy 的反代目标设为安装器显示的本机地址。PocketBase 后台通过 SSH 隧道管理。
+
+下次在服务器终端输入 `mediadock` 就能打开管理菜单，查看入口、状态和日志，也能启动、重启、备份或更新。关闭菜单和 SSH 后服务继续运行。完整步骤见 [快速部署、访问和维护说明](hosted/README.md#快速部署)。原 x-download 本地版的安装方式见下方「快速开始」。
+
 <div align="center">
   <img src="docs/assets/x-download-banner.svg" alt="x-download" width="100%">
 
