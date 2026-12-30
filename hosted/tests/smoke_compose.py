@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
 HOSTED = Path(__file__).resolve().parents[1]
@@ -38,7 +40,9 @@ def main():
         return result.stdout
 
     print('Testing public IP + HTTP installation.', flush=True)
-    manage('install', f'1\n{address}\n18115\n8090\n')
+    installation = manage('install', f'1\n{address}\n18115\n8090\n')
+    if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
+        assert '将尝试使用宿主机网络从源码构建' not in installation
     deployment.load()
     site = deployment.values['MEDIADOCK_ORIGIN']
     setup = deployment.compose('exec', '-T', 'pocketbase', 'cat', '/tmp/mediadock-pb-setup', capture=True).stdout.strip()
@@ -63,6 +67,19 @@ def main():
         assert ('Secure' in headers['Set-Cookie']) == secure
         assert request(origin + '/api/me', client=client)[0] == {'name': 'compose-test'}
 
+    login(site)
+    manage('users', f'{email}\n{admin_password}\n3\ncompose-test\n')
+    try:
+        login(site)
+        raise AssertionError('Disabled member could still log in.')
+    except HTTPError as error:
+        assert error.code == 401
+    manage('users', f'{email}\n{admin_password}\n4\ncompose-test\n')
+    login(site)
+    changed_password = secrets.token_urlsafe(24)
+    secrets_used.append(changed_password)
+    manage('users', f'{email}\n{admin_password}\n2\ncompose-test\n{changed_password}\n{changed_password}\n')
+    password = changed_password
     login(site)
     for service, binding in (('pocketbase', '127.0.0.1'), ('mediadock', '0.0.0.0')):
         container = deployment.compose('ps', '-q', service, capture=True).stdout.strip()
@@ -89,7 +106,8 @@ def main():
     subprocess.run(['docker', 'run', '-d', '--name', fixture, '-p', '80:8000', '-p', '443:8000',
                     '--entrypoint', 'python', app_image, '-m', 'http.server', '8000'], check=True, stdout=subprocess.DEVNULL)
     try:
-        manage('configure', f'1\n{address}\n19115\n9090\n')
+        # The occupied port must be rejected and the next answer accepted.
+        manage('configure', f'1\n{address}\n80\n19115\n9090\n')
         deployment.load()
         site = deployment.values['MEDIADOCK_ORIGIN']
         login(site)
@@ -108,12 +126,39 @@ def main():
             manage('restart')
             login(tls_site, tls_browser, secure=True)
             assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
+            print('Testing an existing external HTTPS reverse proxy.', flush=True)
+            manage('configure', '2\nhttps://127.0.0.1:19443\n19115\n9090\n')
+            deployment.load()
+            proxy = 'mediadock-existing-proxy-test'
+            command = ['docker', 'run', '-d', '--name', proxy, '--network', 'mediadock-hosted_default',
+                       '--user', f'{os.getuid()}:{os.getgid()}', '-p', '19443:8443',
+                       '--tmpfs', '/config:mode=1777', '--tmpfs', '/data:mode=1777']
+            for source, target in (('Caddyfile', '/etc/caddy/Caddyfile'), ('cert.pem', '/certs/cert.pem'), ('key.pem', '/certs/key.pem')):
+                command += ['-v', f'{HOSTED / "tls" / source}:{target}:ro']
+            subprocess.run([*command, 'caddy:2.11.9-alpine'], check=True, stdout=subprocess.DEVNULL)
+            try:
+                for attempt in range(20):
+                    try:
+                        login('https://127.0.0.1:19443', tls_browser, secure=True)
+                        break
+                    except URLError:
+                        if attempt == 19:
+                            raise
+                        time.sleep(.5)
+            finally:
+                subprocess.run(['docker', 'rm', '-f', proxy], check=False, stdout=subprocess.DEVNULL)
         manage('configure', f'1\n{address}\n19115\n9090\n')
         deployment.load()
         login(deployment.values['MEDIADOCK_ORIGIN'])
         assert not deployment.compose('--profile', 'tls', 'ps', '-q', 'tls', capture=True).stdout.strip()
     finally:
         subprocess.run(['docker', 'rm', '-f', fixture], check=False, stdout=subprocess.DEVNULL)
+
+    if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
+        print('Testing update while retaining member credentials.', flush=True)
+        update = manage('update')
+        assert '将尝试使用宿主机网络从源码构建' not in update
+        login(deployment.values['MEDIADOCK_ORIGIN'])
 
     logs = deployment.compose('logs', '--no-color', capture=True).stdout
     for secret in (*secrets_used, '/#/pbinstall/'):

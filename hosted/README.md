@@ -164,7 +164,7 @@ mediadock doctor
 - GHCR 拉取使用 Docker 守护进程的网络。宿主机和守护进程都无法联网时，仍需修复服务器的 DNS、代理、证书或出站规则。
 - 源码构建 PocketBase 使用 30 秒网络超时，临时网络失败最多尝试 4 次，先校验官方包再解压。
 
-需要明确选择源码构建时运行 `mediadock build`。默认 `mediadock start` 会优先拉取镜像。
+需要明确选择源码构建时运行 `mediadock build`。源码构建需安装 Docker Buildx，脚本只为本次构建授予 `network.host` 权限。默认 `mediadock start` 会优先拉取镜像。
 
 ## 7 管理和账号备份
 
@@ -205,6 +205,6 @@ root 快捷命令位于 `/usr/local/bin/mediadock`，其他用户位于 `~/.loca
 POCKETBASE_BIN=/absolute/path/to/pocketbase .venv/bin/python -m unittest discover -s tests -v
 ~~~
 
-GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖公网 HTTP、终端开户、登录、后台回环绑定、端口切换、80/443 被占用时独立 HTTPS、重启和冷备份。测试完成后发布多架构镜像。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
+GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖公网 HTTP、终端开户和成员管理、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启和冷备份。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
 
 参考 [PocketBase 部署说明](https://pocketbase.io/docs/going-to-production/)、[Caddy TLS 说明](https://caddyserver.com/docs/caddyfile/directives/tls) 和 [Docker Compose 构建网络说明](https://docs.docker.com/reference/compose-file/build/#network)。
