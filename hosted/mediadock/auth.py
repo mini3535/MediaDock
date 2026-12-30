@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import httpx
 
 USERNAME = re.compile(r'[a-z0-9][a-z0-9_.-]{2,31}')
+EMAIL = re.compile(r'[^\s@]+@[^\s@]+\.[^\s@]+')
 RECORD = re.compile(r'[a-z0-9]{15}')
 BROWSER_SESSION = re.compile(r'[0-9A-Za-z_-]{43}')
 SESSION_TTL = 8 * 3600
@@ -31,16 +32,19 @@ class PocketBase:
         self.http = httpx.AsyncClient(base_url=address, timeout=3.0, trust_env=False,
                                       limits=httpx.Limits(max_connections=16))
 
-    async def post(self, path, *, payload=None, token=None):
+    async def send(self, method, path, *, payload=None, token=None):
         headers = {'Authorization': token} if token else {}
         try:
-            response = await self.http.post(path, headers=headers, json=payload)
-            if response.status_code in (400, 401, 403):
+            response = await self.http.request(method, path, headers=headers, json=payload)
+            if response.status_code in (400, 401, 403, 404):
                 return None
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError) as exc:
             raise AuthUnavailable from exc
+
+    async def post(self, path, **kwargs):
+        return await self.send('POST', path, **kwargs)
 
     @staticmethod
     def identity(result):
@@ -71,12 +75,39 @@ class PocketBase:
                                  payload={'current': current, 'next': new})
         return isinstance(result, dict) and result.get('success') is True
 
+    @staticmethod
+    def admin_identity(result):
+        record = result.get('record', {}) if isinstance(result, dict) else {}
+        if (not isinstance(record, dict) or record.get('collectionName') != '_superusers' or
+                not RECORD.fullmatch(str(record.get('id', ''))) or
+                not EMAIL.fullmatch(str(record.get('email', '')))):
+            return None
+        return {'id': record['id'], 'email': record['email'],
+                'setup_required': record.get('mediadockSetupRequired') is True}
+
+    async def admin_login(self, email, password):
+        result = await self.post('/api/collections/_superusers/auth-with-password',
+                                 payload={'identity': email, 'password': password})
+        identity = self.admin_identity(result)
+        if identity and isinstance(result.get('token'), str) and result['token']:
+            return identity, result['token']
+        return None
+
+    async def administrator(self, token):
+        return self.admin_identity(await self.post('/api/collections/_superusers/auth-refresh', token=token))
+
+    async def admin_profile(self, token, current, email, new):
+        result = await self.post('/api/mediadock/admin/profile', token=token,
+                                 payload={'current': current, 'email': email, 'next': new})
+        return isinstance(result, dict) and result.get('success') is True
+
 
 @dataclass(frozen=True)
 class Session:
     owner: str
     token: str
     expires: float
+    role: str = 'member'
 
 
 def digest(raw):
@@ -87,7 +118,7 @@ class Sessions:
     def __init__(self):
         self.items = OrderedDict()
 
-    def issue(self, owner, token):
+    def issue(self, owner, token, role='member'):
         now = time.monotonic()
         for key, session in list(self.items.items()):
             if session.expires <= now:
@@ -96,7 +127,7 @@ class Sessions:
         for key in previous[:-4]:
             del self.items[key]
         raw = secrets.token_urlsafe(32)
-        self.items[digest(raw)] = Session(owner, token, now + SESSION_TTL)
+        self.items[digest(raw)] = Session(owner, token, now + SESSION_TTL, role)
         while len(self.items) > 4096:
             self.items.popitem(last=False)
         return raw

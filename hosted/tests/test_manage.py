@@ -128,6 +128,20 @@ class DeploymentTests(unittest.TestCase):
             deployment.accounts()
         self.assertEqual(compose.call_args.args, ('exec', '-T', 'pocketbase', 'python', 'accounts.py'))
 
+    def test_generated_credentials_only_pass_through_captured_stdout(self):
+        deployment = self.deployment()
+        account = {'status': 'created', 'email': 'generated@mediadock.invalid', 'password': 'random-initial-password'}
+        with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps(account))) as compose:
+            deployment.initial_admin()
+        self.assertEqual(compose.call_args.args, ('exec', '-T', 'pocketbase', 'python', 'accounts.py', 'bootstrap'))
+        self.assertTrue(compose.call_args.kwargs['capture'])
+
+    def test_existing_administrator_credentials_are_preserved(self):
+        deployment = self.deployment()
+        with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout='{"status": "existing"}')) as compose:
+            deployment.initial_admin()
+        self.assertEqual(compose.call_count, 1)
+
     def test_project_dns_validation(self):
         deployment = self.deployment()
         deployment.set_dns('223.5.5.5, 1.1.1.1')

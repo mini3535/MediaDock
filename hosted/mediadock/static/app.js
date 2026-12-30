@@ -9,6 +9,8 @@ let revision = 0;
 let polling = 0;
 let listing = false;
 let rendered = null;
+let membersPage = 1;
+let resetMember = null;
 
 async function api(path, data) {
   const options = { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(12000) };
@@ -37,23 +39,39 @@ function status(id, message = '', success = false) {
 }
 
 function settings(open) {
+  if (user?.setup_required) open = true;
   view.settings.hidden = !open;
   view['account-button'].setAttribute('aria-expanded', String(open));
   if (!open) {
     view['password-form'].reset();
     status('password-status');
   }
+  view['admin-email'].value = user?.role === 'admin' ? user.name : '';
 }
 
-function show(name, message = '', focus = false) {
+function show(account, message = '', focus = false) {
   revision += 1;
-  user = name;
+  user = account;
+  const name = account?.name;
+  const admin = account?.role === 'admin';
   rendered = null;
   window.clearTimeout(polling);
   view.account.hidden = view.workspace.hidden = !name;
   view.login.hidden = Boolean(name);
   view.retry.hidden = true;
   view.name.textContent = name || '';
+  view['member-tools'].hidden = admin;
+  view['admin-members'].hidden = !admin || account.setup_required;
+  view['admin-email-field'].hidden = !admin;
+  view['admin-email'].required = admin;
+  view['admin-email'].disabled = !admin;
+  view['account-button'].hidden = Boolean(account?.setup_required);
+  view['workspace-kind'].textContent = admin ? '管理员控制台' : '成员工作台';
+  view.title.textContent = admin ? (account.setup_required ? '完善管理员账号' : '管理成员与账号') : '下载公开 MP4 视频';
+  view['workspace-hint'].textContent = admin ? (account.setup_required ?
+    '初始账号已自动生成。请先换成自己的邮箱和新密码，保存后重新登录。' :
+    '在此创建和管理成员，也可以通过账号设置修改管理员邮箱和密码。') : '粘贴视频链接，处理完成后即可下载。';
+  view['settings-title'].textContent = admin ? '修改管理员邮箱和密码' : '更改密码';
   status('notice', message);
   status('login-status');
   status('job-status');
@@ -61,9 +79,18 @@ function show(name, message = '', focus = false) {
   view.jobs.replaceChildren();
   view['job-form'].reset();
   view['login-form'].reset();
+  view['member-form'].reset();
+  view['member-reset-form'].reset();
+  view['member-reset-form'].hidden = true;
+  resetMember = null;
+  membersPage = 1;
+  view.members.replaceChildren();
+  status('member-status');
+  status('members-notice');
   settings(false);
   if (focus) (name ? view.title : view.username).focus();
-  if (name) refresh();
+  if (name && !admin) refresh();
+  if (admin && !account.setup_required) loadMembers();
 }
 
 let connectRevision = 0;
@@ -73,7 +100,7 @@ async function connect() {
   status('notice', '正在连接…');
   try {
     const result = await api('/api/me');
-    if (attempt === connectRevision) show(result.name);
+    if (attempt === connectRevision) show(result);
   } catch (error) {
     if (attempt !== connectRevision) return;
     if (error.status === 401) show(null);
@@ -122,7 +149,7 @@ function draw(jobs) {
 
 async function refresh() {
   window.clearTimeout(polling);
-  if (!user || listing) return;
+  if (!user || user.role === 'admin' || listing) return;
   const generation = revision;
   listing = true;
   let delay = 4500;
@@ -138,7 +165,7 @@ async function refresh() {
     else status('jobs-notice', error.message);
   } finally {
     listing = false;
-    if (user) polling = window.setTimeout(refresh, generation === revision ? delay : 0);
+    if (user && user.role !== 'admin') polling = window.setTimeout(refresh, generation === revision ? delay : 0);
   }
 }
 
@@ -167,16 +194,97 @@ submit('login-form', 'login-status', async (generation) => {
   const payload = { username: view.username.value, password: view.password.value };
   view.password.value = '';
   const result = await api('/api/login', payload);
-  if (generation === revision) show(result.name, '', true);
+  if (generation === revision) show(result, '', true);
 });
 
 submit('password-form', 'password-status', async (generation) => {
   const next = view['new-password'].value;
   if (next !== view['confirm-password'].value) throw new Error('两次新密码不一致。');
+  checkPassword(next);
   const payload = { current: view['current-password'].value, new: next };
-  await api('/api/password', payload);
-  if (generation === revision) show(null, '密码已更新，请用新密码登录。', true);
+  const admin = user?.role === 'admin';
+  if (admin) payload.email = view['admin-email'].value.trim();
+  await api(admin ? '/api/admin/profile' : '/api/password', payload);
+  if (generation === revision) show(null, admin ? '管理员邮箱和密码已更新，请用新账号重新登录。' : '密码已更新，请用新密码登录。', true);
 });
+
+function checkPassword(value) {
+  if (Array.from(value).length < 12 || new TextEncoder().encode(value).length > 64 || !value.trim()) {
+    throw new Error('密码至少 12 个字符，最多 64 字节。请修改后重试，已填写的信息会保留。');
+  }
+}
+
+async function loadMembers() {
+  const generation = revision;
+  status('members-notice', '正在读取成员…');
+  try {
+    const result = await api('/api/admin/members?page=' + membersPage);
+    if (generation !== revision) return;
+    view.members.replaceChildren(...result.members.map((member) => {
+      const row = node('li', 'task', '');
+      row.append(node('strong', 'task-name', member.username), node('span', 'task-meta', member.enabled ? '已启用' : '已停用'));
+      const actions = node('div', 'member-actions', '');
+      const toggle = node('button', '', member.enabled ? '停用' : '启用');
+      toggle.type = 'button';
+      toggle.addEventListener('click', async () => {
+        toggle.disabled = true;
+        try {
+          await api('/api/admin/members', { action: member.enabled ? 'disable' : 'enable', record: member.id });
+          if (generation === revision) await loadMembers();
+        } catch (error) {
+          if (generation === revision) status('members-notice', error.message);
+        } finally { toggle.disabled = false; }
+      });
+      const reset = node('button', '', '重置密码');
+      reset.type = 'button';
+      reset.addEventListener('click', () => {
+        resetMember = member.id;
+        view['member-reset-title'].textContent = '重置 ' + member.username + ' 的密码';
+        view['member-reset-form'].reset();
+        view['member-reset-form'].hidden = false;
+        status('member-reset-status');
+        view['member-new-password'].focus();
+      });
+      actions.append(toggle, reset);
+      row.append(actions);
+      return row;
+    }));
+    status('members-notice', result.members.length ? '' : '还没有成员，可以在上方创建。');
+    view['members-page'].textContent = '第 ' + result.page + ' / ' + Math.max(1, result.pages) + ' 页';
+    view['members-prev'].disabled = result.page <= 1;
+    view['members-next'].disabled = result.page >= result.pages;
+  } catch (error) {
+    if (generation !== revision) return;
+    if (error.status === 401) show(null, '登录已过期，请重新登录。', true);
+    else status('members-notice', error.message);
+  }
+}
+
+submit('member-form', 'member-status', async (generation) => {
+  checkPassword(view['member-password'].value);
+  await api('/api/admin/members', { action: 'create', username: view['member-username'].value, password: view['member-password'].value });
+  if (generation !== revision) return;
+  view['member-form'].reset();
+  status('member-status', '成员已创建，请私下发送账号和初始密码。', true);
+  membersPage = 1;
+  await loadMembers();
+});
+
+submit('member-reset-form', 'member-reset-status', async (generation) => {
+  checkPassword(view['member-new-password'].value);
+  await api('/api/admin/members', { action: 'password', record: resetMember, password: view['member-new-password'].value });
+  if (generation !== revision) return;
+  view['member-reset-form'].reset();
+  status('member-reset-status', '成员密码已更新，旧登录已失效。', true);
+});
+view['member-reset-cancel'].addEventListener('click', () => {
+  view['member-reset-form'].reset();
+  view['member-reset-form'].hidden = true;
+  resetMember = null;
+});
+view['members-refresh'].addEventListener('click', loadMembers);
+view['members-prev'].addEventListener('click', () => { if (membersPage > 1) { membersPage -= 1; loadMembers(); } });
+view['members-next'].addEventListener('click', () => { membersPage += 1; loadMembers(); });
 
 submit('job-form', 'job-status', async (generation) => {
   await api('/api/jobs', { url: view.url.value.trim(), quality: view.quality.value });

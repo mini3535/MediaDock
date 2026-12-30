@@ -205,6 +205,23 @@ class Deployment:
             args.append('-T')
         self.compose(*args, 'pocketbase', 'python', 'accounts.py')
 
+    def initial_admin(self):
+        result = self.compose('exec', '-T', 'pocketbase', 'python', 'accounts.py', 'bootstrap', capture=True)
+        try:
+            account = json.loads(result.stdout)
+            if account['status'] == 'existing':
+                print('已有管理员账号，保持原邮箱和密码不变。可直接登录 MediaDock 网页。')
+                return
+            if account['status'] not in ('created', 'pending'):
+                raise ValueError
+            print('\n初始管理员账号已自动生成，请私下保存以下内容。')
+            print('管理员邮箱  ' + account['email'])
+            print('初始随机密码  ' + account['password'])
+            print('打开 MediaDock 网页，用以上邮箱和密码登录，首次登录需修改邮箱和密码。')
+            print('修改前可运行 mediadock users 再次查看初始账号，不会重复创建。')
+        except (ValueError, KeyError, TypeError) as error:
+            raise DeployError('无法读取初始账号状态，请运行 mediadock users 重试。') from error
+
     def backup(self):
         directory = self.root / 'backups'
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -290,7 +307,7 @@ class Deployment:
         else:
             print('当前保留旧版 SSH 本机模式。需要公网 IP+端口直连时，运行 mediadock configure 后选择 1。')
         print('\n首次开户或成员管理  mediadock users\n运行诊断  mediadock doctor\n更换地址或端口  mediadock configure\n完整更新  mediadock update\n账号备份  mediadock backup')
-        print('网页使用 members 成员用户名和密码登录，PocketBase 超级管理员邮箱用于终端管理。')
+        print('管理员用邮箱登录网页，首次登录修改邮箱和密码。成员用管理员创建的用户名登录。')
         print(f'PocketBase 高级后台仅限本机  http://127.0.0.1:{v["MEDIADOCK_ADMIN_PORT"]}/_/')
         print(f'完整管理命令  sh {self.hosted / "manage.sh"}')
         print('外部连通性仍需从自己的浏览器确认，尤其是云安全组、域名解析和已有反代。')
@@ -347,11 +364,8 @@ def main():
             deployment.start(source=action == 'build' or os.getenv('MEDIADOCK_BUILD_FROM_SOURCE') == '1')
             if action == 'install':
                 deployment.shortcut()
+                deployment.initial_admin()
             deployment.firewall()
-            if action == 'install' and sys.stdin.isatty():
-                print('\n下一步创建管理员和首个成员，完成后即可用成员账号登录网页。')
-                if ask('现在开户？输入 y 或 n', 'y').lower() == 'y':
-                    deployment.accounts()
             deployment.info()
         elif action == 'restart':
             deployment.compose('restart')

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import secrets
 import socket
 import subprocess
@@ -240,3 +241,55 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertEqual(self.a.post('/api/logout', json={}).status_code, 200)
         self.assertEqual(self.a.get(path, headers={'Cookie': f'{COOKIE}={active}'}).status_code, 401)
         self.assertEqual(self.b.get('/api/me').status_code, 200)
+
+    def test_admin_onboarding_profile_and_member_management(self):
+        initial, changed, member_password, reset = (secrets.token_urlsafe(24) for _ in range(4))
+        email, own_email = 'generated-admin@mediadock.invalid', 'owner@example.invalid'
+        result = self.pb.post('/api/collections/_superusers/records', headers=self.admin, json={
+            'email': email, 'password': initial, 'passwordConfirm': initial, 'mediadockSetupRequired': True,
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        credentials = self.directory / 'pb_data/mediadock-initial-admin.json'
+        credentials.write_text(json.dumps({'email': email, 'password': initial}))
+        self.assertEqual(self.login(self.a, email, initial).json(), {'name': email, 'role': 'admin', 'setup_required': True})
+        self.assertEqual(self.login(self.other, email, initial).status_code, 200)
+        self.assertEqual(self.a.get('/api/me').json()['setup_required'], True)
+        self.assertEqual(self.a.get('/api/admin/members').status_code, 403)
+        self.assertEqual(self.a.get('/api/jobs').status_code, 403)
+        self.assertEqual(self.a.post('/api/admin/profile', json={'email': own_email, 'current': initial, 'new': 'short'}).status_code, 422)
+        self.assertEqual(self.a.post('/api/admin/profile', json={'email': own_email, 'current': changed, 'new': changed}).status_code, 400)
+        self.assertEqual(self.a.post('/api/admin/profile', json={'email': email, 'current': initial, 'new': changed}).status_code, 400)
+        self.assertTrue(credentials.exists())
+        result = self.a.post('/api/admin/profile', json={'email': own_email, 'current': initial, 'new': changed})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertFalse(credentials.exists())
+        self.assertEqual(self.other.get('/api/me').status_code, 401)
+        self.assertEqual(self.a.get('/api/me').status_code, 401)
+        self.assertEqual(self.login(self.a, email, initial).status_code, 401)
+        result = self.login(self.a, own_email, changed)
+        self.assertEqual(result.json(), {'name': own_email, 'role': 'admin', 'setup_required': False})
+        self.assertNotIn('token', result.text)
+        self.assertEqual(self.a.get('/api/admin/members').status_code, 200)
+        self.assertEqual(self.a.get('/api/admin/members?page=0').status_code, 422)
+        self.assertEqual(self.a.post('/api/admin/members', json={
+            'action': 'create', 'username': 'web-member', 'password': 'short',
+        }).status_code, 400)
+        result = self.a.post('/api/admin/members', json={
+            'action': 'create', 'username': 'web-member', 'password': member_password,
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        members = self.a.get('/api/admin/members').json()['members']
+        member = next(item for item in members if item['username'] == 'web-member')
+        self.assertEqual(set(member), {'id', 'username', 'enabled'})
+        self.assertEqual(self.login(self.b, 'web-member', member_password).status_code, 200)
+        self.assertEqual(self.b.get('/api/admin/members').status_code, 403)
+        self.assertEqual(self.b.post('/api/admin/profile', json={'email': own_email, 'current': member_password, 'new': reset}).status_code, 403)
+        for action, login_status in (('disable', 401), ('enable', 200)):
+            self.assertEqual(self.a.post('/api/admin/members', json={'action': action, 'record': member['id']}).status_code, 200)
+            self.assertEqual(self.b.get('/api/me').status_code, 401)
+            self.assertEqual(self.login(self.b, 'web-member', member_password).status_code, login_status)
+        self.assertEqual(self.a.post('/api/admin/members', json={'action': 'password', 'record': member['id'], 'password': reset}).status_code, 200)
+        self.assertEqual(self.b.get('/api/me').status_code, 401)
+        self.assertEqual(self.login(self.b, 'web-member', reset).status_code, 200)
+        self.assertEqual(self.a.post('/api/admin/members', json={'action': 'enable', 'record': member['id'], 'role': 'admin'}).status_code, 422)
+        self.assertEqual(self.a.get('/api/collections/_superusers/records').status_code, 403)

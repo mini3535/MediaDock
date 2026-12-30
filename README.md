@@ -12,7 +12,7 @@
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
 ~~~
 
-默认安装到 `~/mediadock`。向导会检查端口、拉取预构建镜像、启动服务，再引导创建管理员和成员账号，最后显示浏览器地址。已有安装会先更新脚本，配置和账号卷会保留。
+默认安装到 `~/mediadock`。向导会检查端口、拉取预构建镜像、启动服务，自动生成初始管理员邮箱和随机密码，最后显示浏览器地址。已有安装会先更新脚本，配置和账号卷会保留。
 
 | 向导选项 | 部署后的访问方式 | 需要准备 |
 |---|---|---|
@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/inst
 
 **80/443 被占用时，选 1 使用 18115 等其他 HTTP 端口，或选 3 使用 18443 等其他 HTTPS 端口。** HTTP 会明文传输账号和密码，适合受信任网络或先试用。长期公网使用建议 HTTPS。
 
-在云服务器安全组中放行所选的公网 TCP 端口。向导能协助放行已启用的本机 UFW/firewalld，云安全组需在云平台控制台配置。网页用刚创建的成员用户名和密码登录。账号管理可在服务器运行 `mediadock users`，无需公开 PocketBase 后台。
+在云服务器安全组中放行所选的公网 TCP 端口。向导能协助放行已启用的本机 UFW/firewalld，云安全组需在云平台控制台配置。首次用生成的管理员邮箱和密码登录网页，修改成自己的邮箱和新密码后，即可在网页创建和管理成员。成员使用用户名登录下载工作台。密码至少 12 个字符、最多 64 字节，输入有误时可在当前步骤重试。已有管理员账号保持不变，也可继续用 `mediadock users` 在终端管理成员，PocketBase 高级后台无需对公网开放。
 
 安装后运行 `mediadock` 打开管理菜单。完整的安装、域名/端口选择、首次开户、旧版本迁移、网络排查和备份步骤见 [托管版完整部署指南](hosted/README.md)。原 x-download 本地版用法保留在下方。
 

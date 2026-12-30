@@ -97,19 +97,40 @@ def main():
         assert '将尝试使用宿主机网络从源码构建' not in installation
     deployment.load()
     site = deployment.values['MEDIADOCK_ORIGIN']
-    setup = deployment.compose('exec', '-T', 'pocketbase', 'cat', '/tmp/mediadock-pb-setup', capture=True).stdout.strip()
-    secrets_used.append(setup.rsplit('/', 1)[1])
+    initial = json.loads(deployment.compose('exec', '-T', 'pocketbase', 'cat', '/data/mediadock-initial-admin.json', capture=True).stdout)
+    secrets_used.append(initial['password'])
+    assert initial['password'] in installation
+    assert initial['password'] in manage('users', '')
     password, admin_password = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     secrets_used += [password, admin_password]
     email = 'compose-test@example.invalid'
-    manage('users', f'{email}\n{admin_password}\n{admin_password}\ncompose-test\n{password}\n{password}\n')
-    assert 'compose-test' in manage('users', f'{email}\n{admin_password}\n5\n')
     browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    admin_browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def request(url, body=None, headers=None, client=None):
         data = json.dumps(body).encode() if body is not None else None
         with (client or browser).open(Request(url, data, {'Content-Type': 'application/json', **(headers or {})}), timeout=8) as response:
             return json.load(response), response.headers
+
+    print('Testing generated administrator, mandatory browser setup and web member creation.', flush=True)
+    result, _ = request(site + '/api/login', {'username': initial['email'], 'password': initial['password']},
+                        {'Origin': site}, admin_browser)
+    assert result == {'name': initial['email'], 'role': 'admin', 'setup_required': True}
+    try:
+        request(site + '/api/admin/members', client=admin_browser)
+        raise AssertionError('Initial administrator bypassed profile setup.')
+    except HTTPError as error:
+        assert error.code == 403
+    request(site + '/api/admin/profile', {'email': email, 'current': initial['password'], 'new': admin_password},
+            {'Origin': site}, admin_browser)
+    result, _ = request(site + '/api/login', {'username': email, 'password': admin_password}, {'Origin': site}, admin_browser)
+    assert result == {'name': email, 'role': 'admin', 'setup_required': False}
+    assert deployment.compose('exec', '-T', 'pocketbase', 'test', '!', '-e', '/data/mediadock-initial-admin.json', check=False).returncode == 0
+    request(site + '/api/admin/members', {'action': 'create', 'username': 'compose-test', 'password': password},
+            {'Origin': site}, admin_browser)
+    assert any(item['username'] == 'compose-test' for item in request(site + '/api/admin/members', client=admin_browser)[0]['members'])
+    # A short password must retry in place without requesting the email again.
+    assert 'compose-test' in manage('users', f'{email}\nshort\n{admin_password}\n5\n')
 
     def login(origin, client=None, secure=False):
         result, headers = request(origin + '/api/login', {'username': 'compose-test', 'password': password},
@@ -138,7 +159,7 @@ def main():
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
         for bindings in details['NetworkSettings']['Ports'].values():
             assert all(item['HostIp'] == binding for item in bindings or [])
-    app_image = 'ghcr.io/mini3535/mediadock-app:v0.2.0'
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.3.0'
     code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')
@@ -203,6 +224,10 @@ def main():
         manage('configure', f'1\n{address}\n19115\n9090\n')
         deployment.load()
         login(deployment.values['MEDIADOCK_ORIGIN'])
+        result, _ = request(deployment.values['MEDIADOCK_ORIGIN'] + '/api/login',
+                            {'username': email, 'password': admin_password},
+                            {'Origin': deployment.values['MEDIADOCK_ORIGIN']}, admin_browser)
+        assert result == {'name': email, 'role': 'admin', 'setup_required': False}
         assert not deployment.compose('--profile', 'tls', 'ps', '-q', 'tls', capture=True).stdout.strip()
         assert_web_ports_occupied(app_image)
 
@@ -215,7 +240,7 @@ def main():
     logs = deployment.compose('logs', '--no-color', capture=True).stdout
     for secret in (*secrets_used, '/#/pbinstall/'):
         assert secret not in logs, 'Credentials appeared in container logs.'
-    print('Passed public HTTP, CLI accounts, private admin, port changes, custom HTTPS with occupied 80/443, restart and backup.', flush=True)
+    print('Passed automatic admin setup, browser profile and members, password retry, public HTTP, CLI accounts, private backend, port changes, custom HTTPS with occupied 80/443, restart and backup.', flush=True)
 
 
 if __name__ == '__main__':

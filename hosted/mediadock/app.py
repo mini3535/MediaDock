@@ -11,12 +11,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .auth import AuthUnavailable, PocketBase, RateLimit, Sessions, SESSION_TTL, USERNAME
+from .auth import AuthUnavailable, EMAIL, PocketBase, RateLimit, RECORD, Sessions, SESSION_TTL, USERNAME
 from .jobs import AtCapacity, Jobs
 from .media import PROFILES, public_link, worker_command
 
@@ -53,13 +53,24 @@ class Input(BaseModel):
 
 
 class Login(Input):
-    username: str = Field(max_length=64)
+    username: str = Field(max_length=254)
     password: str = Field(min_length=12, max_length=64)
 
 
 class Password(Input):
     current: str = Field(min_length=12, max_length=64)
     new: str = Field(min_length=12, max_length=64)
+
+
+class AdminProfile(Password):
+    email: str = Field(max_length=254)
+
+
+class MemberChange(Input):
+    action: str = Field(max_length=8)
+    username: str = Field(default='', max_length=32)
+    record: str = Field(default='', max_length=15)
+    password: str = Field(default='', max_length=64)
 
 
 class NewJob(Input):
@@ -165,7 +176,12 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
             if not session:
                 return reject('请先登录。', 401)
             try:
-                member = await app.state.pb.member(session.token)
+                if session.role == 'admin':
+                    profile = await app.state.pb.administrator(session.token)
+                    member = ('admin:' + profile['id'], profile['email']) if profile else None
+                    request.state.profile = profile
+                else:
+                    member = await app.state.pb.member(session.token)
             except AuthUnavailable:
                 return reject('账号服务暂时不可用，请稍后重试。', 503)
             if not member or member[0] != session.owner or sessions.get(raw) is not session:
@@ -174,6 +190,14 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
             request.state.owner, request.state.name = member
             request.state.session = session
             request.state.raw = raw
+            request.state.role = session.role
+            if path.startswith('/api/admin/'):
+                if session.role != 'admin':
+                    return reject('此操作仅限管理员。', 403)
+                if profile['setup_required'] and path != '/api/admin/profile':
+                    return reject('请先修改初始管理员邮箱和密码。', 403)
+            elif session.role == 'admin' and path not in ('/api/me', '/api/logout'):
+                return reject('请使用成员账号进入下载工作台。', 403)
         return await call_next(request)
 
     @app.middleware('http')
@@ -204,22 +228,31 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
     @app.post('/api/login')
     async def login(body: Login, request: Request):
         name = body.username.strip().lower()
-        if not USERNAME.fullmatch(name) or not valid_password(body.password):
+        admin = '@' in name
+        if not (EMAIL if admin else USERNAME).fullmatch(name) or not valid_password(body.password):
             raise HTTPException(401, '账号或密码错误，或账号已停用。')
         if not login_rate.allow('all') or not per_name.allow(name) or auth_slots.locked():
             raise HTTPException(429, '尝试次数过多，请稍后再试。')
         async with auth_slots:
-            result = await app.state.pb.login(name, body.password)
+            result = await (app.state.pb.admin_login(name, body.password) if admin else app.state.pb.login(name, body.password))
         if not result:
             raise HTTPException(401, '账号或密码错误，或账号已停用。')
-        (owner, username), token = result
+        identity, token = result
+        if admin:
+            owner = 'admin:' + identity['id']
+            info = {'name': identity['email'], 'role': 'admin', 'setup_required': identity['setup_required']}
+        else:
+            owner, username = identity
+            info = {'name': username}
         app.state.sessions.drop(request.cookies.get(cookie, ''))
-        response = JSONResponse({'name': username})
-        response.set_cookie(cookie, app.state.sessions.issue(owner, token), max_age=SESSION_TTL, **cookie_options)
+        response = JSONResponse(info)
+        response.set_cookie(cookie, app.state.sessions.issue(owner, token, 'admin' if admin else 'member'), max_age=SESSION_TTL, **cookie_options)
         return response
 
     @app.get('/api/me')
     async def me(request: Request):
+        if request.state.role == 'admin':
+            return {'name': request.state.name, 'role': 'admin', 'setup_required': request.state.profile['setup_required']}
         return {'name': request.state.name}
 
     @app.post('/api/logout')
@@ -243,6 +276,58 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
         response = JSONResponse({'ok': True})
         response.delete_cookie(cookie, **cookie_options)
         return response
+
+    @app.post('/api/admin/profile')
+    async def admin_profile(body: AdminProfile, request: Request):
+        email = body.email.strip().lower()
+        if not pw_rate.allow(request.state.owner) or auth_slots.locked():
+            raise HTTPException(429, '操作过于频繁，请稍后再试。')
+        if (not EMAIL.fullmatch(email) or not valid_password(body.current) or not valid_password(body.new) or
+                body.new == body.current or
+                (request.state.profile['setup_required'] and email == request.state.name)):
+            raise HTTPException(400, '请输入自己的邮箱和不同于初始密码的新密码，至少 12 个字符、最多 64 字节。')
+        async with auth_slots:
+            changed = await app.state.pb.admin_profile(request.state.session.token, body.current, email, body.new)
+        if not changed:
+            raise HTTPException(400, '保存失败，请检查当前密码、邮箱格式或该邮箱是否已被其他管理员使用。')
+        app.state.sessions.drop_owner(request.state.owner)
+        response = JSONResponse({'ok': True})
+        response.delete_cookie(cookie, **cookie_options)
+        return response
+
+    @app.get('/api/admin/members')
+    async def members(request: Request, page: int = Query(default=1, ge=1, le=100000)):
+        result = await app.state.pb.send('GET', f'/api/collections/members/records?perPage=50&page={page}&sort=username',
+                                         token=request.state.session.token)
+        if result is None:
+            raise HTTPException(400, '无法读取成员，请重新登录后重试。')
+        return {'members': [{'id': item['id'], 'username': item['username'], 'enabled': item['enabled']}
+                            for item in result['items']], 'page': result['page'], 'pages': result['totalPages']}
+
+    @app.post('/api/admin/members')
+    async def save_member(body: MemberChange, request: Request):
+        if not job_rate.allow(request.state.owner):
+            raise HTTPException(429, '操作过于频繁，请稍后再试。')
+        if body.action in ('create', 'password') and (len(body.password) < 12 or not valid_password(body.password)):
+            raise HTTPException(400, '成员密码至少 12 个字符、最多 64 字节。')
+        if body.action == 'create':
+            username = body.username.strip().lower()
+            if not USERNAME.fullmatch(username):
+                raise HTTPException(400, '用户名需要 3–32 位小写英文字母、数字、点、下划线或连字符，以字母或数字开头。')
+            result = await app.state.pb.send('POST', '/api/collections/members/records', token=request.state.session.token,
+                                             payload={'username': username, 'password': body.password,
+                                                      'passwordConfirm': body.password, 'enabled': True})
+        elif body.action in ('enable', 'disable', 'password') and RECORD.fullmatch(body.record):
+            payload = ({'password': body.password, 'passwordConfirm': body.password} if body.action == 'password'
+                       else {'enabled': body.action == 'enable'})
+            result = await app.state.pb.send('PATCH', '/api/collections/members/records/' + body.record,
+                                             token=request.state.session.token, payload=payload)
+        else:
+            raise HTTPException(400, '请选择有效的成员操作。')
+        if result is None:
+            raise HTTPException(400, '操作失败，请检查用户名是否重复、成员是否存在，以及密码是否符合要求。')
+        app.state.sessions.drop_owner(result['id'])
+        return {'ok': True}
 
     @app.get('/api/jobs')
     async def list_jobs(request: Request):

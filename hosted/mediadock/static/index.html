@@ -14,7 +14,7 @@
       <a class="brand" href="/" aria-label="MediaDock 首页"><span class="brand-icon" aria-hidden="true">↓</span>MediaDock</a>
       <div id="account" class="account" hidden>
         <span id="name"></span>
-        <button id="account-button" type="button" aria-controls="settings" aria-expanded="false">改密码</button>
+        <button id="account-button" type="button" aria-controls="settings" aria-expanded="false">账号设置</button>
         <button id="logout" type="button">退出</button>
       </div>
     </div>
@@ -24,38 +24,70 @@
     <button id="retry" type="button" hidden>重试连接</button>
     <noscript><p>使用 MediaDock 需要启用 JavaScript。</p></noscript>
     <section id="login" class="panel login" aria-labelledby="login-title" hidden>
-      <p class="eyebrow">成员入口</p>
+      <p class="eyebrow">账号登录</p>
       <h1 id="login-title">登录 MediaDock</h1>
-      <p class="muted">请使用管理员提供的账号。首次登录后，可在右上角更改密码。</p>
+      <p class="muted">管理员使用邮箱登录，成员使用管理员提供的用户名登录。初始管理员账号显示在服务器安装完成的终端中。</p>
       <form id="login-form" method="post">
-        <label for="username">用户名</label>
-        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
+        <label for="username">成员用户名 / 管理员邮箱</label>
+        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required>
         <label for="password">密码</label>
         <input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="64" required>
+        <p class="muted help">密码至少 12 个字符，最多 64 字节。</p>
         <button class="primary" type="submit">登录</button>
         <p id="login-status" class="form-status" role="status"></p>
       </form>
     </section>
     <div id="workspace" hidden>
       <section class="hero" aria-labelledby="title">
-        <p class="eyebrow">成员工作台</p>
+        <p class="eyebrow" id="workspace-kind">成员工作台</p>
         <h1 id="title" tabindex="-1">下载公开 MP4 视频</h1>
-        <p class="muted">粘贴视频链接，处理完成后即可下载。</p>
+        <p class="muted" id="workspace-hint">粘贴视频链接，处理完成后即可下载。</p>
       </section>
       <section id="settings" class="panel settings" aria-labelledby="settings-title" hidden>
-        <h2 id="settings-title">更改密码</h2>
+        <h2 id="settings-title">账号设置</h2>
         <p class="muted" id="password-hint">至少 12 个字符，最多 64 字节。保存后此账号需要重新登录。</p>
         <form id="password-form" method="post">
+          <div id="admin-email-field" hidden>
+            <label for="admin-email">管理员邮箱</label>
+            <input id="admin-email" type="email" autocomplete="email" maxlength="254">
+          </div>
           <label for="current-password">当前密码</label>
           <input id="current-password" type="password" autocomplete="current-password" minlength="12" maxlength="64" required>
           <label for="new-password">新密码</label>
           <input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" aria-describedby="password-hint" required>
           <label for="confirm-password">确认新密码</label>
           <input id="confirm-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" required>
-          <button class="primary" type="submit">保存密码</button>
+          <button class="primary" type="submit">保存并重新登录</button>
           <p id="password-status" class="form-status" role="status"></p>
         </form>
       </section>
+      <section id="admin-members" class="panel" aria-labelledby="members-title" hidden>
+        <h2 id="members-title">成员管理</h2>
+        <p class="muted">创建账号后，将用户名和初始密码私下交给成员。成员登录后可以自行改密码。</p>
+        <form id="member-form" method="post">
+          <label for="member-username">新成员用户名</label>
+          <input id="member-username" autocomplete="off" autocapitalize="none" spellcheck="false" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" minlength="3" maxlength="32" required>
+          <p class="muted help">3–32 位小写英文字母、数字、点、下划线或连字符，以字母或数字开头。</p>
+          <label for="member-password">新成员初始密码</label>
+          <input id="member-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" required aria-describedby="member-password-hint">
+          <p id="member-password-hint" class="muted help">至少 12 个字符，最多 64 字节。</p>
+          <button class="primary" type="submit">创建成员</button>
+          <p id="member-status" class="form-status" role="status"></p>
+        </form>
+        <form id="member-reset-form" class="settings" method="post" hidden>
+          <h3 id="member-reset-title">重置成员密码</h3>
+          <label for="member-new-password">新密码，至少 12 个字符、最多 64 字节</label>
+          <input id="member-new-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" required>
+          <button class="primary" type="submit">保存成员密码</button>
+          <button id="member-reset-cancel" type="button">取消</button>
+          <p id="member-reset-status" class="form-status" role="status"></p>
+        </form>
+        <div class="section-head"><h3>成员列表</h3><button id="members-refresh" type="button">刷新成员</button></div>
+        <p id="members-notice" class="muted" role="status"></p>
+        <ul id="members" class="task-list"></ul>
+        <div class="pagination"><button id="members-prev" type="button">上一页</button><span id="members-page"></span><button id="members-next" type="button">下一页</button></div>
+      </section>
+      <div id="member-tools">
       <section class="panel" aria-labelledby="submit-title">
         <h2 id="submit-title">新任务</h2>
         <form id="job-form" method="post">
@@ -78,6 +110,7 @@
           <p id="job-status" class="form-status" role="status"></p>
         </form>
       </section>
+      </div>
       <section class="task-section" aria-labelledby="tasks-title">
         <div class="section-head">
           <div><h2 id="tasks-title">我的任务</h2><p class="muted">处理完成后，文件最多保留 30 分钟。</p></div>

@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_VERSION: v0.2.0
+  IMAGE_VERSION: v0.3.0
 
 jobs:
   compose:
@@ -42,6 +42,7 @@ jobs:
           sh -n manage.sh
           python3 -m unittest discover -s tests -p 'test_fetch.py' -v
           python3 -m unittest discover -s tests -p 'test_manage.py' -v
+          python3 -m unittest discover -s tests -p 'test_accounts.py' -v
       - name: Test full installation and account flow
         env:
           MEDIADOCK_DISPOSABLE_TEST: '1'
