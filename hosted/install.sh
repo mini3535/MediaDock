@@ -21,7 +21,7 @@ case "$(uname -m)" in
     x86_64|aarch64|arm64) ;;
     *) fail '快速部署支持 Linux amd64 和 arm64。' ;;
 esac
-for dependency in git docker; do
+for dependency in git docker python3; do
     command -v "$dependency" >/dev/null 2>&1 || fail "缺少 $dependency，请先安装。详见仓库 hosted/README.md。"
 done
 docker info >/dev/null 2>&1 || fail '无法连接 Docker。请检查服务状态及当前账号的 Docker 权限。'
@@ -37,8 +37,10 @@ if [ -d "$destination/.git" ]; then
         "$repository"|https://github.com/mini3535/MediaDock|git@github.com:mini3535/MediaDock.git) ;;
         *) fail '此目录属于其他仓库，请换一个安装目录。' ;;
     esac
-    [ -f "$destination/hosted/manage.sh" ] || fail '此目录尚无快速部署脚本，请先在仓库目录执行 git pull --ff-only。'
-    printf '检测到已有安装，将保留配置和数据。更新代码请使用 mediadock update。\n'
+    [ -z "$(git -C "$destination" status --porcelain --untracked-files=no)" ] || fail '安装目录有本地代码修改，请先保存修改后重试。配置和账号数据不会删除。'
+    printf '检测到已有安装，先更新部署脚本，配置和账号数据会保留。\n'
+    git -C "$destination" fetch origin main
+    git -C "$destination" merge --ff-only origin/main
 else
     [ ! -e "$destination" ] || [ -d "$destination" ] || fail '安装位置已被文件占用。'
     if [ -d "$destination" ] && [ -n "$(ls -A "$destination")" ]; then

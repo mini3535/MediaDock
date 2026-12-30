@@ -6,17 +6,25 @@
 
 ## 快速部署 MediaDock 托管版
 
-在 Linux amd64 / arm64 服务器上准备好 **Docker Engine 28.0.0+、Docker Compose 插件 2.24.0+、Git 和 curl**，通过 SSH 登录服务器后复制运行。
+适用于 Linux amd64 / arm64。先安装 **Docker Engine 28+、Docker Compose 2.24+、Python 3.10+、Git 和 curl**。通过 SSH 登录服务器后运行。
 
 ~~~bash
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
 ~~~
 
-安装器会下载项目、构建并启动 MediaDock 和 PocketBase，再显示站点、管理后台、首次创建管理员的链接以及维护命令。默认安装到 `~/mediadock`，也可以在命令末尾加安装目录。
+默认安装到 `~/mediadock`。向导会检查端口、拉取预构建镜像、启动服务，再引导创建管理员和成员账号，最后显示浏览器地址。已有安装会先更新脚本，配置和账号卷会保留。
 
-按提示选择「本机或 SSH 隧道」或「已有 HTTPS 反代」。没有域名可以先用 SSH 隧道试用。给朋友使用时，选择已有 HTTPS 反代并填入站点域名，再把宝塔、Nginx 或 Caddy 的反代目标设为安装器显示的本机地址。PocketBase 后台通过 SSH 隧道管理。
+| 向导选项 | 部署后的访问方式 | 需要准备 |
+|---|---|---|
+| 1 IP/域名 + HTTP 端口 | `http://服务器公网IP:18115`，端口可改 | 公网 IP 或已解析域名，无需证书 |
+| 2 已有 HTTPS 反代 | `https://域名` 或 `https://域名:其他端口` | 宝塔/Nginx/Caddy 中可用的 HTTPS 站点 |
+| 3 独立 HTTPS 端口 | `https://域名:18443`，端口可改 | 覆盖该域名或 IP 的 PEM 证书和私钥 |
 
-下次在服务器终端输入 `mediadock` 就能打开管理菜单，查看入口、状态和日志，也能启动、重启、备份或更新。关闭菜单和 SSH 后服务继续运行。完整步骤见 [快速部署、访问和维护说明](hosted/README.md#快速部署)。原 x-download 本地版的安装方式见下方「快速开始」。
+**80/443 被占用时，选 1 使用 18115 等其他 HTTP 端口，或选 3 使用 18443 等其他 HTTPS 端口。** HTTP 会明文传输账号和密码，适合受信任网络或先试用。长期公网使用建议 HTTPS。
+
+在云服务器安全组中放行所选的公网 TCP 端口。向导能协助放行已启用的本机 UFW/firewalld，云安全组需在云平台控制台配置。网页用刚创建的成员用户名和密码登录。账号管理可在服务器运行 `mediadock users`，无需公开 PocketBase 后台。
+
+安装后运行 `mediadock` 打开管理菜单。完整的安装、域名/端口选择、首次开户、旧版本迁移、网络排查和备份步骤见 [托管版完整部署指南](hosted/README.md)。原 x-download 本地版用法保留在下方。
 
 <div align="center">
   <img src="docs/assets/x-download-banner.svg" alt="x-download" width="100%">

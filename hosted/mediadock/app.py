@@ -37,12 +37,12 @@ class JobFileResponse(FileResponse):
             self.job.readers -= 1
 
 
-def validate_origin(origin):
+def validate_origin(origin, allow_http=False):
     parsed = urlsplit(origin)
     if (not parsed.hostname or parsed.username is not None or parsed.path or parsed.fragment or parsed.query or
             parsed.scheme not in ('http', 'https') or not re.fullmatch(r'[a-z0-9.-]+(:[0-9]+)?', parsed.netloc) or
-            parsed.port == 0 or (parsed.scheme == 'http' and parsed.hostname not in ('127.0.0.1', 'localhost'))):
-        raise ValueError('MEDIADOCK_ORIGIN 需要 HTTPS，只有本机可以使用 HTTP。')
+            parsed.port == 0 or (parsed.scheme == 'http' and parsed.hostname not in ('127.0.0.1', 'localhost') and not allow_http)):
+        raise ValueError('站点地址无效。公网 HTTP 需要明确设置 MEDIADOCK_ALLOW_HTTP=1。')
     if parsed.port == (443 if parsed.scheme == 'https' else 80):
         raise ValueError('MEDIADOCK_ORIGIN 不需要显式填写默认端口。')
     return parsed
@@ -95,10 +95,12 @@ def init_cache(parent):
     return path
 
 
-def create_app(*, address=None, origin=None, data=None, command=worker_command):
+def create_app(*, address=None, origin=None, data=None, command=worker_command, allow_http=None):
     address = address or os.getenv('MEDIADOCK_POCKETBASE', 'http://127.0.0.1:8090')
     origin = origin or os.getenv('MEDIADOCK_ORIGIN', 'http://127.0.0.1:18115')
-    target = validate_origin(origin)
+    if allow_http is None:
+        allow_http = os.getenv('MEDIADOCK_ALLOW_HTTP') == '1'
+    target = validate_origin(origin, allow_http=allow_http)
     state = Path(data or os.getenv('MEDIADOCK_DATA', 'state')).expanduser().resolve()
     secure = target.scheme == 'https'
     cookie = '__Host-md_session' if secure else 'md_local_session'

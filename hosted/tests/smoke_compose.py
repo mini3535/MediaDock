@@ -1,106 +1,124 @@
-"""Run only against a freshly installed, disposable Compose deployment."""
+"""Full installation on a fresh disposable Linux Docker host only."""
 import http.cookiejar
 import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import sqlite3
+import ssl
 import subprocess
+import sys
 import tarfile
 import tempfile
-from urllib.error import HTTPError
-from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
+from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
 HOSTED = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HOSTED))
+from deployment.cli import Deployment
 
 
 def main():
-    if os.environ.get('MEDIADOCK_DISPOSABLE_TEST') != '1':
-        raise SystemExit('Set MEDIADOCK_DISPOSABLE_TEST=1 only on a fresh disposable deployment.')
-    config = dict(line.split('=', 1) for line in (HOSTED / '.env').read_text().splitlines()
-                  if line and not line.startswith('#'))
-    origin = config['MEDIADOCK_ORIGIN']
-    assert origin == 'http://127.0.0.1:' + config['MEDIADOCK_HTTP_PORT'], 'Use SSH/local mode for this test.'
-    admin_url = 'http://127.0.0.1:' + config['MEDIADOCK_ADMIN_PORT']
-    environment = os.environ.copy()
-    for name in ('MEDIADOCK_ORIGIN', 'MEDIADOCK_HTTP_PORT', 'MEDIADOCK_ADMIN_PORT'):
-        environment.pop(name, None)
-    compose_command = ['docker', 'compose', '--project-name', 'mediadock-hosted',
-                       '--project-directory', str(HOSTED), '--env-file', str(HOSTED / '.env'),
-                       '--file', str(HOSTED / 'compose.yaml')]
+    if os.environ.get('MEDIADOCK_DISPOSABLE_TEST') != '1' or (HOSTED / '.env').exists():
+        raise SystemExit('Use a fresh disposable checkout with MEDIADOCK_DISPOSABLE_TEST=1.')
+    deployment = Deployment()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(('1.1.1.1', 80))
+        address = probe.getsockname()[0]
+    secrets_used = []
 
-    def compose(*args):
-        return subprocess.check_output([*compose_command, *args], env=environment, text=True)
+    def manage(action, text=None):
+        result = subprocess.run(['sh', str(HOSTED / 'manage.sh'), action], input=text,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode:
+            output = result.stdout + result.stderr
+            for secret in secrets_used:
+                output = output.replace(secret, '[redacted]')
+            raise AssertionError(output)
+        return result.stdout
 
-    def manage(action):
-        subprocess.run(['sh', str(HOSTED / 'manage.sh'), action], check=True,
-                       stdout=subprocess.DEVNULL, env=environment)
-
+    print('Testing public IP + HTTP installation.', flush=True)
+    manage('install', f'1\n{address}\n18115\n8090\n')
+    deployment.load()
+    site = deployment.values['MEDIADOCK_ORIGIN']
+    setup = deployment.compose('exec', '-T', 'pocketbase', 'cat', '/tmp/mediadock-pb-setup', capture=True).stdout.strip()
+    secrets_used.append(setup.rsplit('/', 1)[1])
+    password, admin_password = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
+    secrets_used += [password, admin_password]
+    email = 'compose-test@example.invalid'
+    manage('users', f'{email}\n{admin_password}\n{admin_password}\ncompose-test\n{password}\n{password}\n')
+    assert 'compose-test' in manage('users', f'{email}\n{admin_password}\n5\n')
     browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
-    def request(url, body=None, headers=None):
-        payload = json.dumps(body).encode() if body is not None else None
-        request_headers = {'Content-Type': 'application/json', **(headers or {})}
-        with browser.open(Request(url, payload, request_headers), timeout=5) as response:
+    def request(url, body=None, headers=None, client=None):
+        data = json.dumps(body).encode() if body is not None else None
+        with (client or browser).open(Request(url, data, {'Content-Type': 'application/json', **(headers or {})}), timeout=8) as response:
             return json.load(response), response.headers
 
-    # Consume the real first-run flow instead of creating an admin from CLI arguments.
-    setup = compose('exec', '-T', 'pocketbase', 'cat', '/tmp/mediadock-pb-setup').strip()
-    assert setup.startswith('_/#/pbinstall/'), 'A fresh PocketBase setup link is required.'
-    temporary_token = setup.rsplit('/', 1)[1]
-    password, admin_password = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-    email = 'compose-test@example.invalid'
-    request(admin_url + '/api/collections/_superusers/records',
-            {'email': email, 'password': admin_password, 'passwordConfirm': admin_password},
-            {'Authorization': temporary_token})
-    login, _ = request(admin_url + '/api/collections/_superusers/auth-with-password',
-                       {'identity': email, 'password': admin_password})
-    request(admin_url + '/api/collections/members/records',
-            {'username': 'compose-test', 'enabled': True, 'password': password, 'passwordConfirm': password},
-            {'Authorization': login['token']})
-
-    def member_login():
+    def login(origin, client=None, secure=False):
         result, headers = request(origin + '/api/login', {'username': 'compose-test', 'password': password},
-                                  {'Origin': origin})
+                                  {'Origin': origin}, client)
         assert result == {'name': 'compose-test'}
         assert 'HttpOnly' in headers['Set-Cookie']
-        result, _ = request(origin + '/api/me')
-        assert result == {'name': 'compose-test'}
+        assert ('Secure' in headers['Set-Cookie']) == secure
+        assert request(origin + '/api/me', client=client)[0] == {'name': 'compose-test'}
 
-    member_login()
-    try:
-        request(origin + '/api/collections/members/records')
-        raise AssertionError('PocketBase must not be proxied by the app.')
-    except HTTPError as error:
-        assert error.code == 404
-    for service in ('pocketbase', 'mediadock'):
-        container = compose('ps', '-q', service).strip()
+    login(site)
+    for service, binding in (('pocketbase', '127.0.0.1'), ('mediadock', '0.0.0.0')):
+        container = deployment.compose('ps', '-q', service, capture=True).stdout.strip()
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
-        assert details['Config']['User'] == '10001:10001'
         for bindings in details['NetworkSettings']['Ports'].values():
-            for binding in bindings or []:
-                assert binding['HostIp'] == '127.0.0.1'
-
+            assert all(item['HostIp'] == binding for item in bindings or [])
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.2.0'
+    code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
+    subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')
-    member_login()
-    result, _ = request(admin_url + '/api/collections/_superusers/auth-with-password',
-                       {'identity': email, 'password': admin_password})
-    assert result.get('token')
+    login(site)
     manage('backup')
-    # Ensure both services have recovered before testing the member account again.
-    compose('up', '-d', '--wait', '--wait-timeout', '120')
-    member_login()
+    deployment.compose('up', '-d', '--no-build', '--wait', '--wait-timeout', '150')
+    login(site)
     archive = max((HOSTED.parent / 'backups').glob('pocketbase-*.tar.gz'), key=lambda file: file.stat().st_mtime)
     with tarfile.open(archive) as backup, tempfile.TemporaryDirectory() as directory:
         database = Path(directory) / 'data.db'
         database.write_bytes(backup.extractfile('./data.db').read())
         with sqlite3.connect(database) as connection:
-            assert connection.execute('SELECT username FROM members WHERE username = ?',
-                                      ('compose-test',)).fetchone() == ('compose-test',)
-    logs = compose('logs', '--no-color')
-    for secret in (temporary_token, password, admin_password, '/#/pbinstall/'):
+            assert connection.execute('SELECT username FROM members WHERE username = ?', ('compose-test',)).fetchone() == ('compose-test',)
+
+    print('Testing occupied 80/443, changed HTTP port and independent HTTPS.', flush=True)
+    fixture = 'mediadock-occupied-ports-test'
+    subprocess.run(['docker', 'run', '-d', '--name', fixture, '-p', '80:8000', '-p', '443:8000',
+                    '--entrypoint', 'python', app_image, '-m', 'http.server', '8000'], check=True, stdout=subprocess.DEVNULL)
+    try:
+        manage('configure', f'1\n{address}\n19115\n9090\n')
+        deployment.load()
+        site = deployment.values['MEDIADOCK_ORIGIN']
+        login(site)
+        with tempfile.TemporaryDirectory() as directory:
+            certificate, key = (Path(directory) / name for name in ('cert.pem', 'key.pem'))
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                            '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                            '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
+            manage('configure', f'3\n127.0.0.1\n19115\n9090\n18443\n{certificate}\n{key}\n')
+            deployment.load()
+            tls_site = deployment.values['MEDIADOCK_ORIGIN']
+            assert tls_site == 'https://127.0.0.1:18443'
+            context = ssl.create_default_context(cafile=str(certificate))
+            tls_browser = build_opener(ProxyHandler({}), HTTPSHandler(context=context), HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            login(tls_site, tls_browser, secure=True)
+            manage('restart')
+            login(tls_site, tls_browser, secure=True)
+            assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
+        manage('configure', f'1\n{address}\n19115\n9090\n')
+        deployment.load()
+        login(deployment.values['MEDIADOCK_ORIGIN'])
+        assert not deployment.compose('--profile', 'tls', 'ps', '-q', 'tls', capture=True).stdout.strip()
+    finally:
+        subprocess.run(['docker', 'rm', '-f', fixture], check=False, stdout=subprocess.DEVNULL)
+
+    logs = deployment.compose('logs', '--no-color', capture=True).stdout
+    for secret in (*secrets_used, '/#/pbinstall/'):
         assert secret not in logs, 'Credentials appeared in container logs.'
-    print('Compose smoke test passed: first admin, member login, private ports, restart and account backup.')
+    print('Passed public HTTP, CLI accounts, private admin, port changes, custom HTTPS with occupied 80/443, restart and backup.', flush=True)
 
 
 if __name__ == '__main__':

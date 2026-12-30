@@ -1,111 +1,139 @@
-"""Run the management script with a disposable project and a fake Docker CLI."""
-import json
-import os
+"""Configuration, port checks and image acquisition without Docker."""
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
-import shutil
+import socket
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import unittest
-
-HOSTED = Path(__file__).resolve().parents[1]
-DOCKER = r'''
-import json
-import os
-from pathlib import Path
-import sys
-
-arguments = sys.argv[1:]
-with open(os.environ['FAKE_DOCKER_LOG'], 'a') as log:
-    log.write(json.dumps(arguments) + '\n')
-if arguments[0] == 'version':
-    print('28.0.1')
-elif arguments[:2] == ['compose', 'version']:
-    print('2.24.0')
-else:
-    command = arguments[arguments.index('--file') + 2:]
-    if command[:2] == ['--progress', 'plain']:
-        command = command[2:]
-    if command[0] == 'build':
-        print('fixture build output')
-        if os.environ.get('FAKE_BUILD_FAILURE'):
-            print('fixture download error', file=sys.stderr)
-            sys.exit(42)
-    elif command[0] == 'up' and os.environ.get('FAKE_UP_FAILURE'):
-        sys.exit(43)
-    elif command[0] == 'logs':
-        print('fixture container log')
-    elif command[0] == 'ps' and '-q' not in command:
-        print('fixture service status')
-'''
+from unittest.mock import patch
+from deployment.cli import Deployment, environment, run
+from deployment.config import DeployError, check_port, host, origin, port, read_settings, save_settings, wizard
 
 
-class ManagementScript(unittest.TestCase):
+def values(mode='http', hostname='203.0.113.10', number=18115):
+    scheme = 'http' if mode == 'http' else 'https'
+    return dict(MEDIADOCK_MODE=mode, MEDIADOCK_ORIGIN=f'{scheme}://{hostname}:{number}',
+                MEDIADOCK_HTTP_PORT=str(number if mode != 'tls' else 18115), MEDIADOCK_ADMIN_PORT='8090',
+                MEDIADOCK_TLS_PORT=str(number if mode == 'tls' else 18443),
+                MEDIADOCK_BIND='0.0.0.0' if mode == 'http' else '127.0.0.1',
+                MEDIADOCK_ALLOW_HTTP='1' if mode == 'http' else '0')
+
+
+class DeploymentTests(unittest.TestCase):
     def setUp(self):
-        self.directory = TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name) / 'project with spaces'
-        self.hosted = self.root / 'hosted'
-        self.hosted.mkdir(parents=True)
-        self.script = self.hosted / 'manage.sh'
-        shutil.copyfile(HOSTED / 'manage.sh', self.script)
-        self.settings = self.hosted / '.env'
-        self.config = 'MEDIADOCK_ORIGIN=http://127.0.0.1:18115\nMEDIADOCK_HTTP_PORT=18115\nMEDIADOCK_ADMIN_PORT=8090\n'
-        self.settings.write_text(self.config)
-        self.bin = Path(self.directory.name) / 'bin'
-        self.bin.mkdir()
-        self.log = Path(self.directory.name) / 'docker.jsonl'
-        for name, source in (('docker', f'#!{sys.executable}\n' + DOCKER), ('uname', '#!/bin/sh\nprintf Linux\n')):
-            executable = self.bin / name
-            executable.write_text(source)
-            executable.chmod(0o755)
-        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
-                        FAKE_DOCKER_LOG=str(self.log))
+        self.directory = self.enterContext(TemporaryDirectory())
+        self.hosted = Path(self.directory) / 'hosted'
+        self.hosted.mkdir()
+        self.path = self.hosted / '.env'
+        self.enterContext(redirect_stdout(io.StringIO()))
 
-    def run_manage(self, command, **environment):
-        return subprocess.run(['sh', str(self.script), command], env=self.env | environment,
-                              text=True, capture_output=True, timeout=30)
+    def deployment(self):
+        save_settings(self.path, values())
+        result = Deployment(self.hosted)
+        result.load()
+        return result
 
-    def commands(self):
-        arguments = [json.loads(line) for line in self.log.read_text().splitlines()]
-        return [args[args.index('--file') + 2:] for args in arguments if '--file' in args]
+    def test_public_ip_domain_and_custom_tls_settings(self):
+        for config in (values(), values(hostname='media.example.com'), values('tls', 'media.example.com', 18443), values('proxy', 'media.example.com', 19443)):
+            with self.subTest(config=config):
+                save_settings(self.path, config)
+                self.assertEqual(read_settings(self.path), config)
+                self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertTrue((self.hosted / '.env.previous').exists())
 
-    def test_failed_first_install_reports_build_failure_and_preserves_configuration(self):
-        result = self.run_manage('install', FAKE_BUILD_FAILURE='1')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('镜像构建失败', result.stderr)
-        self.assertIn('fixture download error', result.stderr)
-        self.assertIn('fixture build output', result.stderr)
-        self.assertIn('sh hosted/manage.sh install', result.stderr)
-        self.assertNotIn('服务启动或健康检查失败', result.stderr)
-        self.assertFalse(any(command[0] in ('up', 'stop', 'logs') for command in self.commands()))
-        self.assertEqual(self.settings.read_text(), self.config)
+    def test_reject_invalid_ports_hosts_and_urls(self):
+        for validator, items in (
+            (port, ('0', '65536', '-1', '018115', '18115\nMEDIADOCK_BIND=0.0.0.0')),
+            (host, ('1.2.3.999', 'a b.com', 'https://example.com', 'a;id', '::1')),
+            (origin, ('https://user@example.com', 'https://example.com/a', 'https://example.com:443', 'http://example.com:0')),
+        ):
+            for item in items:
+                with self.subTest(item=item), self.assertRaises(DeployError):
+                    validator(item)
 
-    def test_start_builds_once_then_starts_without_rebuilding(self):
-        result = self.run_manage('start')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        commands = self.commands()
-        self.assertEqual(commands.count(['--progress', 'plain', 'build']), 1)
-        self.assertIn(['up', '-d', '--no-build', '--wait', '--wait-timeout', '120'], commands)
-        self.assertEqual(self.settings.read_text(), self.config)
+    def test_old_config_stays_on_loopback(self):
+        self.path.write_text('MEDIADOCK_ORIGIN=http://127.0.0.1:18115\nMEDIADOCK_HTTP_PORT=18115\nMEDIADOCK_ADMIN_PORT=8090\n')
+        config = read_settings(self.path)
+        self.assertEqual(config['MEDIADOCK_MODE'], 'local')
+        self.assertEqual(config['MEDIADOCK_BIND'], '127.0.0.1')
+        self.assertEqual(config['MEDIADOCK_ALLOW_HTTP'], '0')
 
-    def test_start_failure_shows_container_diagnostics(self):
-        result = self.run_manage('start', FAKE_UP_FAILURE='1')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('服务启动或健康检查失败', result.stderr)
-        self.assertIn('fixture service status', result.stderr)
-        self.assertIn('fixture container log', result.stderr)
-        self.assertNotIn('镜像构建失败', result.stderr)
+    def test_http_mode_requires_matching_explicit_settings(self):
+        for key, value in (('MEDIADOCK_ALLOW_HTTP', '0'), ('MEDIADOCK_BIND', '127.0.0.1'), ('MEDIADOCK_ORIGIN', 'http://203.0.113.10:19000'), ('MEDIADOCK_ADMIN_PORT', '18115')):
+            with self.subTest(key=key), self.assertRaises(DeployError):
+                save_settings(self.path, values() | {key: value})
+        self.assertFalse(self.path.exists())
 
-    def test_update_uses_one_pull_build_and_keeps_existing_environment(self):
-        # A Git stub keeps the update test local, without a remote or real commits.
-        git = self.bin / 'git'
-        git.write_text('#!/bin/sh\nexit 0\n')
-        git.chmod(0o755)
-        result = self.run_manage('update')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        commands = self.commands()
-        builds = [command for command in commands if 'build' in command]
-        self.assertEqual(builds, [['--progress', 'plain', 'build', '--pull']])
-        self.assertIn(['up', '-d', '--no-build', '--wait', '--wait-timeout', '120'], commands)
-        self.assertEqual(self.settings.read_text(), self.config)
+    def test_duplicate_settings_rejected(self):
+        self.deployment()
+        with self.path.open('a') as output:
+            output.write('MEDIADOCK_BIND=127.0.0.1\n')
+        with self.assertRaises(DeployError):
+            read_settings(self.path)
+
+    def test_busy_port_detected(self):
+        with socket.socket() as listener:
+            listener.bind(('0.0.0.0', 0))
+            listener.listen()
+            with self.assertRaisesRegex(DeployError, '已被占用'):
+                check_port('0.0.0.0', listener.getsockname()[1])
+
+    def test_http_wizard_reprompts_for_busy_port(self):
+        def available(bind, number, service):
+            if number == 18115:
+                raise DeployError('端口已被占用')
+        with patch('builtins.input', side_effect=['1', '203.0.113.10', '18115', '19115', '9090']):
+            config = wizard(self.hosted, available)
+        self.assertEqual(config['MEDIADOCK_ORIGIN'], 'http://203.0.113.10:19115')
+        self.assertEqual(config['MEDIADOCK_BIND'], '0.0.0.0')
+        self.assertEqual(config['MEDIADOCK_ADMIN_PORT'], '9090')
+
+    def test_proxy_supports_custom_https_port(self):
+        with patch('builtins.input', side_effect=['2', 'https://media.example.com:19443', '19115', '9090']):
+            config = wizard(self.hosted, lambda *args: None)
+        self.assertEqual(config['MEDIADOCK_ORIGIN'], 'https://media.example.com:19443')
+        self.assertEqual(config['MEDIADOCK_BIND'], '127.0.0.1')
+
+    def test_prebuilt_pull_does_not_build(self):
+        deployment = self.deployment()
+        with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0)) as compose:
+            deployment.acquire()
+        self.assertEqual([call.args for call in compose.call_args_list], [('config', '--quiet'), ('pull',)])
+
+    def test_failed_pull_uses_host_network_source_build(self):
+        deployment = self.deployment()
+        with patch.object(deployment, 'compose', side_effect=[subprocess.CompletedProcess([], n) for n in (0, 1, 0)]) as compose:
+            deployment.acquire()
+        self.assertEqual(compose.call_args.args, ('--progress', 'plain', 'build'))
+        self.assertTrue(compose.call_args.kwargs['source'])
+
+    def test_total_image_failure_preserves_config(self):
+        deployment = self.deployment()
+        with patch.object(deployment, 'compose', side_effect=[subprocess.CompletedProcess([], n) for n in (0, 1, 1)]), self.assertRaisesRegex(DeployError, '镜像获取失败'):
+            deployment.acquire()
+        self.assertEqual(read_settings(self.path), values())
+
+    def test_account_command_has_no_password_arguments(self):
+        deployment = self.deployment()
+        with patch.object(deployment, 'compose') as compose, patch('sys.stdin.isatty', return_value=False):
+            deployment.accounts()
+        self.assertEqual(compose.call_args.args, ('exec', '-T', 'pocketbase', 'python', 'accounts.py'))
+
+    def test_project_dns_validation(self):
+        deployment = self.deployment()
+        deployment.set_dns('223.5.5.5, 1.1.1.1')
+        self.assertEqual((self.hosted / 'compose.dns.yaml').read_text().count('dns: ["223.5.5.5", "1.1.1.1"]'), 3)
+        for value in ('127.0.0.1', 'localhost', '1.1.1.1;reboot', ''):
+            with self.subTest(value=value), self.assertRaises(DeployError):
+                deployment.set_dns(value)
+
+    def test_env_vars_cannot_override_saved_bindings(self):
+        with patch.dict('os.environ', {'MEDIADOCK_BIND': '0.0.0.0'}):
+            self.assertNotIn('MEDIADOCK_BIND', environment())
+
+    def test_binary_backup_output(self):
+        path = Path(self.directory) / 'binary'
+        with path.open('wb') as output:
+            run(['python3', '-c', "import sys; sys.stdout.buffer.write(bytes([255, 0, 128]))"], stdout=output)
+        self.assertEqual(path.read_bytes(), bytes([255, 0, 128]))

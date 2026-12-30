@@ -1,0 +1,12 @@
+# Linux source build fallback uses the host resolver without changing Docker DNS.
+services:
+  pocketbase:
+    build:
+      context: .
+      target: pocketbase
+      network: host
+  mediadock:
+    build:
+      context: .
+      target: mediadock
+      network: host

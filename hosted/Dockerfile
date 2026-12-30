@@ -14,6 +14,7 @@ WORKDIR /app
 COPY pocketbase/hooks/members.pb.js ./hooks/members.pb.js
 COPY pocketbase/migrations/[0-9]*.js ./migrations/
 COPY pocketbase/serve.py .
+COPY pocketbase/accounts.py .
 RUN chmod -R a+rX /app
 USER 10001:10001
 CMD ["python", "serve.py"]
