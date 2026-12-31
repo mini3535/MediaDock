@@ -132,6 +132,9 @@ class Deployment:
             self.compose('ps', '-a', check=False)
             self.compose('logs', '--tail', '40', check=False)
             raise DeployError('服务启动或健康检查失败。请查看以上日志。端口冲突可运行 mediadock configure 更换端口，网络错误可运行 mediadock doctor。')
+        self.wait_for_page()
+
+    def wait_for_page(self):
         deadline = time.monotonic() + 180
         attempts = 90 if self.values['MEDIADOCK_MODE'] == 'auto' else 10
         if self.values['MEDIADOCK_MODE'] == 'auto':
@@ -322,6 +325,8 @@ class Deployment:
     def info(self):
         v = self.values
         print(f'\n浏览器访问地址  {v["MEDIADOCK_ORIGIN"]}')
+        print('当前访问方式  ' + {'auto': '自动 HTTPS', 'proxy': '已有 HTTPS 反向代理', 'tls': '自备证书 HTTPS',
+                                'http': 'HTTP 直接访问', 'local': '本机访问'}[v['MEDIADOCK_MODE']])
         if v['MEDIADOCK_MODE'] == 'http':
             print('访问方式为 HTTP 明文。发送密码前请确认网络可信，正式使用建议切换 HTTPS。')
             print(f'应用监听地址  {v["MEDIADOCK_BIND"]}:{v["MEDIADOCK_HTTP_PORT"]}')
@@ -333,7 +338,9 @@ class Deployment:
             print('如原有 443 已服务其他域名，可在同一反代增加站点。如使用其他 HTTPS 端口，站点地址也需要带端口。')
         elif v['MEDIADOCK_MODE'] == 'auto':
             print('已启用自动 HTTPS，Caddy 持续管理和续期证书。')
-            print('验证方式  ' + v['MEDIADOCK_ACME_METHOD'] + '，DNS 服务商  ' + v['MEDIADOCK_ACME_PROVIDER'])
+            method = v['MEDIADOCK_ACME_METHOD']
+            print('验证方式  ' + {'http': 'HTTP 验证，公网 80', 'tls': 'TLS 验证，公网 443',
+                                 'dns': 'DNS 验证，服务商 ' + v['MEDIADOCK_ACME_PROVIDER']}[method])
             print('证书保存在独立 certificates 数据卷，更新和重启会保留。请保持验证条件长期可用。')
         elif v['MEDIADOCK_MODE'] == 'tls':
             print('独立 HTTPS 服务已启用。原证书续期后可运行 mediadock cert-sync 检查并重载，无需重启应用。')
@@ -405,6 +412,10 @@ class Deployment:
             self.firewall()
             applied = True
             self.launch()
+        except Cancelled:
+            # All cancel prompts precede file writes. Leave live mounts intact.
+            snapshot.discard()
+            raise
         except (Exception, KeyboardInterrupt) as original:
             if had_settings:
                 if applied:
@@ -439,7 +450,7 @@ class Deployment:
         if install:
             self.initial_admin()
         self.info()
-        print('部署配置已验证并应用。')
+        print('本机部署配置已验证并应用。')
 
     def proxy(self):
         if self.values['MEDIADOCK_MODE'] != 'proxy':
@@ -451,6 +462,10 @@ class Deployment:
 
     def proxy_check(self):
         target = urlsplit(self.values['MEDIADOCK_ORIGIN'])
+        if target.scheme != 'https':
+            self.verify_local()
+            print('当前为 HTTP。请从目标设备的浏览器打开 ' + target.geturl() + ' 确认访问范围。')
+            return
         connection = http.client.HTTPSConnection(target.hostname, target.port or 443, timeout=10)
         try:
             connection.request('GET', '/', headers={'Host': target.netloc})
@@ -507,23 +522,36 @@ class Deployment:
             print('证书未变化，无需重载。')
             self.certificate_status()
             return
+        running = self.compose('ps', '--status', 'running', '--services', capture=True).stdout.split()
+        if 'tls' not in running:
+            print('HTTPS 服务已停止，保留当前运行状态。启动后请再次同步。')
+            return
         snapshot = Snapshot(self.hosted)
+        reloaded = False
         try:
             for source, name in ((certificate, 'cert.pem'), (key, 'key.pem')):
                 if source.resolve() != (directory / name).resolve():
                     shutil.copyfile(source, directory / name)
                 (directory / name).chmod(0o600)
             self.validate_configuration()
-            self.compose('restart', 'tls')
-            self.launch()
+            reloaded = True
+            self.reload_tls()
         except (Exception, KeyboardInterrupt):
             Snapshot.restore(self.hosted, snapshot.directory)
-            self.compose('restart', 'tls', check=False)
+            if reloaded:
+                try:
+                    self.reload_tls()
+                except (DeployError, OSError) as error:
+                    raise DeployError(f'证书文件已恢复，但 HTTPS 服务恢复失败。备份保留在 {snapshot.directory}。') from error
             snapshot.discard()
             raise
         snapshot.commit()
         print('续期证书已重新加载，应用和账号数据保持不变。')
         self.certificate_status()
+
+    def reload_tls(self):
+        self.compose('up', '-d', '--no-deps', '--no-build', '--force-recreate', 'tls')
+        self.wait_for_page()
 
     def watch_certificate(self):
         from .timers import MARKER, units
@@ -556,7 +584,7 @@ class Deployment:
                 self.certificate_status()
             except (DeployError, OSError, ssl.SSLError) as error:
                 print(f'证书检查提示  {error}')
-            print('\n1 修改访问方式、域名或端口\n2 查看反代配置\n3 检测 HTTPS 访问\n4 同步续期证书\n5 恢复上一次配置\n6 开启自备证书定时同步，需要 root 和 systemd\n0 返回')
+            print('\n1 修改访问方式、域名或端口\n2 查看反代配置\n3 检测当前访问地址\n4 同步续期证书\n5 恢复上一次配置\n6 开启自备证书定时同步，需要 root 和 systemd\n0 返回')
             choice = ask('选择', '0')
             if choice == '0':
                 return
@@ -575,8 +603,9 @@ class Deployment:
                     self.watch_certificate()
                 else:
                     print('请选择菜单中的数字。')
-            except Cancelled as error:
+            except (Cancelled, DeployError, OSError, http.client.HTTPException) as error:
                 print(str(error))
+                self.load()
 
 
 def main():
@@ -602,14 +631,20 @@ def main():
             return
         deployment.load()
         deployment.existing()
-        if action == 'menu':
+        while action == 'menu':
             deployment.info()
             print('\n1 查看状态  2 查看日志  3 启动  4 重启  5 更新\n6 账号管理  7 访问方式管理  8 备份  9 网络诊断  0 退出')
             choice = ask('选择', '0')
+            if choice == '0':
+                return
+            if choice == '7':
+                deployment.access()
+                continue
             action = {'1': 'status', '2': 'logs', '3': 'start', '4': 'restart', '5': 'update', '6': 'users',
-                      '7': 'access', '8': 'backup', '9': 'doctor', '0': 'info'}.get(choice)
+                      '8': 'backup', '9': 'doctor'}.get(choice)
             if not action:
-                raise DeployError('请选择菜单中的数字。')
+                print('请选择菜单中的数字。')
+                action = 'menu'
         if action in ('install', 'start', 'build'):
             deployment.start(source=action == 'build' or os.getenv('MEDIADOCK_BUILD_FROM_SOURCE') == '1')
             if action == 'install':
@@ -657,6 +692,6 @@ def main():
         print(str(error))
     except KeyboardInterrupt:
         raise SystemExit('\n操作已取消，现有配置和账号卷会保留。')
-    except (DeployError, OSError, ValueError, ssl.SSLError) as error:
+    except (DeployError, OSError, ValueError, http.client.HTTPException) as error:
         print(f'\n{error}', file=sys.stderr)
         raise SystemExit(1)

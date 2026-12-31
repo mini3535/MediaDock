@@ -12,7 +12,7 @@ from deployment.acme import caddyfile, domain
 from deployment.certificates import inspect_certificate
 from deployment.cli import Deployment
 from deployment.config import Cancelled, DeployError, read_settings, save_settings, wizard
-from deployment.environment import show
+from deployment.environment import detect, show
 from deployment.proxy import generate
 from deployment.snapshots import Snapshot
 from test_manage import values
@@ -165,6 +165,62 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(show(REPORT), '1')
         self.assertEqual(show(REPORT | {'ports': {80: False, 443: False}}), '1')
         self.assertIn('DNS 验证', self.output.getvalue())
+
+    def test_detection_excludes_own_https_and_includes_external_containers(self):
+        output = 'mediadock-hosted|caddy:alpine my-tls\n|nginx:latest web\nproxy|traefik:latest reverse-proxy\n'
+        with patch('deployment.environment.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout=output)), \
+                patch('pathlib.Path.glob', return_value=[]):
+            report = detect(lambda *args: None)
+        self.assertEqual(report['active'], ['nginx 容器', 'traefik 容器'])
+
+    def test_http_access_check_does_not_attempt_tls(self):
+        deployment = self.deployment()
+        with patch.object(deployment, 'verify_local') as verify, patch('deployment.cli.http.client.HTTPSConnection') as https:
+            deployment.proxy_check()
+        verify.assert_called_once_with()
+        https.assert_not_called()
+
+    def test_cancel_preserves_live_mount_and_returns_to_main_menu(self):
+        from deployment.cli import main
+        deployment = self.deployment()
+        with patch('deployment.cli.Deployment', return_value=deployment), patch('sys.argv', ['manage.py']), \
+                patch.object(deployment, 'runtime'), patch.object(deployment, 'existing'), \
+                patch.object(deployment, 'compose'), patch.object(Snapshot, 'restore') as restore, \
+                patch('builtins.input', side_effect=['7', '1', '0', '0', '0']):
+            main()
+        restore.assert_not_called()
+        self.assertEqual(self.output.getvalue().count('1 查看状态'), 2)
+        self.assertFalse(list((self.hosted / 'state/configuration').glob('transaction-*')))
+
+    def test_sync_skips_stopped_services_and_reloads_only_tls_when_running(self):
+        self.wizard(['3', '127.0.0.1', '', '', '', str(self.certificate), str(self.key)])
+        deployment = Deployment(self.hosted)
+        deployment.load()
+        target = self.hosted / 'tls/cert.pem'
+        target.write_bytes(target.read_bytes() + b'\n')
+        with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout='')) as compose:
+            deployment.sync_certificate()
+            self.assertEqual(compose.call_count, 1)
+        with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout='tls\n')) as compose, \
+                patch.object(deployment, 'wait_for_page') as verify:
+            deployment.sync_certificate()
+            self.assertEqual(compose.call_args.args, ('up', '-d', '--no-deps', '--no-build', '--force-recreate', 'tls'))
+            verify.assert_called_once_with()
+        self.assertEqual(target.read_bytes(), self.certificate.read_bytes())
+
+    def test_sync_rechecks_restored_certificate_if_new_listener_fails(self):
+        self.wizard(['3', '127.0.0.1', '', '', '', str(self.certificate), str(self.key)])
+        deployment = Deployment(self.hosted)
+        deployment.load()
+        target = self.hosted / 'tls/cert.pem'
+        previous = target.read_bytes() + b'\n'
+        target.write_bytes(previous)
+        with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout='tls\n')), \
+                patch.object(deployment, 'wait_for_page', side_effect=[DeployError('load failed'), None]) as verify:
+            with self.assertRaisesRegex(DeployError, 'load failed'):
+                deployment.sync_certificate()
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(target.read_bytes(), previous)
 
     def test_snapshot_restores_certificates_secrets_and_env(self):
         self.deployment()

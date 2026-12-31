@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
@@ -187,18 +188,32 @@ def main():
         login(site)
         with tempfile.TemporaryDirectory() as directory:
             certificate, key = (Path(directory) / name for name in ('cert.pem', 'key.pem'))
-            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                            '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
-                            '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
+            def renew():
+                subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                                '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                                '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
+
+            renew()
             manage('configure', f'3\n127.0.0.1\n19115\n9090\n18443\n{certificate}\n{key}\n')
             deployment.load()
             tls_site = deployment.values['MEDIADOCK_ORIGIN']
             assert tls_site == 'https://127.0.0.1:18443'
             context = ssl.create_default_context(cafile=str(certificate))
-            tls_browser = build_opener(ProxyHandler({}), HTTPSHandler(context=context), HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            member_cookies = http.cookiejar.CookieJar()
+            tls_browser = build_opener(ProxyHandler({}), HTTPSHandler(context=context), HTTPCookieProcessor(member_cookies))
             login(tls_site, tls_browser, secure=True)
             manage('restart')
             login(tls_site, tls_browser, secure=True)
+            print('Testing certificate replacement without restarting the application.', flush=True)
+            app_id = deployment.compose('ps', '-q', 'mediadock', capture=True).stdout.strip()
+            renew()
+            assert '已重新加载' in manage('cert-sync')
+            assert '无需重载' in manage('cert-sync')
+            assert app_id and app_id == deployment.compose('ps', '-q', 'mediadock', capture=True).stdout.strip()
+            # Trust only the replacement certificate and keep the logged-in browser's cookies.
+            context = ssl.create_default_context(cafile=str(certificate))
+            tls_browser = build_opener(ProxyHandler({}), HTTPSHandler(context=context), HTTPCookieProcessor(member_cookies))
+            assert request(tls_site + '/api/me', client=tls_browser)[0] == {'name': 'compose-test'}
             assert_web_ports_occupied(app_image)
             if fixture:
                 assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
@@ -216,6 +231,8 @@ def main():
                 for attempt in range(20):
                     try:
                         login('https://127.0.0.1:19443', tls_browser, secure=True)
+                        with patch.dict(os.environ, SSL_CERT_FILE=str(certificate)):
+                            assert '登录接口检查通过' in manage('proxy-check')
                         break
                     except URLError:
                         if attempt == 19:

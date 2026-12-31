@@ -22,11 +22,15 @@ def detect(available):
         except OSError:
             pass
     try:
-        result = subprocess.run(['docker', 'ps', '--filter', 'label=com.docker.compose.project!=mediadock-hosted', '--format', '{{.Image}} {{.Names}}'],
+        result = subprocess.run(['docker', 'ps', '--format', '{{.Label "com.docker.compose.project"}}|{{.Image}} {{.Names}}'],
                                 capture_output=True, text=True, timeout=5)
-        for name in ('nginx', 'caddy', 'traefik'):
-            if name in result.stdout.lower():
-                active.add(name + ' 容器')
+        for line in result.stdout.splitlines():
+            project, _, description = line.partition('|')
+            if project == 'mediadock-hosted':
+                continue
+            for name in ('nginx', 'caddy', 'traefik'):
+                if name in description.lower():
+                    active.add(name + ' 容器')
     except (OSError, subprocess.TimeoutExpired):
         pass
     ports = {}

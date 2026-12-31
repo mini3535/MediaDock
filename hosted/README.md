@@ -62,7 +62,7 @@ sh mediadock-install.sh /opt/apps/my-media
 
 Caddy 会持续申请和续期证书。请长期保留所需的验证端口、域名解析及 DNS API 权限，保持到 ACME 服务和 DNS 服务商的出站网络可用。证书和 ACME 账号保存在 `mediadock-hosted_certificates` 数据卷，镜像更新和服务重启不会删除它。不要执行带 `--volumes` 或 `-v` 的卸载命令。
 
-DNS 密钥仅存储在 `hosted/acme/secrets/`，目录权限 0700，文件权限 0600。不会进入 Git、`.env`、Compose 环境变量或命令参数。Caddy 在容器启动后从私有文件读取密钥，不保存展开后的运行配置。Docker 管理员和服务器 root 仍可读取容器进程与这些文件，请保护服务器权限。
+DNS 密钥保存在 `hosted/acme/secrets/`，配置回滚备份也可能含有原密钥。请保护这些目录，目录权限为 0700，文件权限为 0600。不会进入 Git、`.env`、Compose 环境变量或命令参数。Caddy 在容器启动后从私有文件读取密钥，不保存展开后的运行配置。Docker 管理员和服务器 root 仍可读取容器进程与这些文件，请保护服务器权限。
 
 使用 CDN 或 DNS 服务商的代理功能时，请确认支持所选 HTTPS 端口。需要通过自选端口直连服务器时，可将该记录设为仅 DNS，并确保解析指向服务器。
 
@@ -99,7 +99,7 @@ DNS 密钥仅存储在 `hosted/acme/secrets/`，目录权限 0700，文件权限
 mediadock cert-sync
 ~~~
 
-需要自动检测外部续期文件时，在 root 且支持 systemd 的服务器运行下面的命令，或从 `mediadock access` 选择开启定时同步。它每小时检查一次原文件，只在证书有效且发生变化时重载 HTTPS。也可以把 `mediadock cert-sync` 配置为现有 ACME 客户端的续期部署钩子。
+需要自动检测外部续期文件时，在 root 且支持 systemd 的服务器运行下面的命令，或从 `mediadock access` 选择开启定时同步。它每小时检查一次原文件，只在证书有效且发生变化时重载 HTTPS。已停止的服务保持停机，重新启动后可再次执行同步。也可以把 `mediadock cert-sync` 配置为现有 ACME 客户端的续期部署钩子。
 
 ~~~bash
 mediadock cert-watch
@@ -244,7 +244,7 @@ root 快捷命令位于 `/usr/local/bin/mediadock`，其他用户位于 `~/.loca
 
 更改访问方式时，原配置、证书、DNS 密钥和反代模板会先完整备份到 `hosted/state/configuration/`。镜像与 Caddy 配置检查通过后再启动新配置，并检查网页。已有安装失败时自动恢复原配置并尝试恢复原服务，若 Docker 或端口问题导致恢复服务也失败，会保留备份并明确提示。`mediadock restore` 可手动切回上一次成功配置，不会删除账号卷。
 
-首次安装尚无可恢复配置时，失败会保留已经完整保存的配置，重新执行安装入口即可继续。配置恢复不等同于数据库恢复，也不会回滚云安全组或外部反代的手工修改。
+首次安装尚无可恢复配置时，失败会保留已经完整保存的配置，重新执行安装入口即可继续。配置恢复不等同于数据库恢复，也不会撤销已确认放行的本机防火墙规则、云安全组或外部反代的手工修改。
 
 配置位于 `hosted/.env`，账号卷为 `mediadock-hosted_pocketbase`，下载缓存卷为 `mediadock-hosted_cache`。镜像重建、切换端口和更新会保留账号卷。更新、重建或重启应用会清除网页会话和临时任务，成员需要重新登录。
 
@@ -264,7 +264,7 @@ root 快捷命令位于 `/usr/local/bin/mediadock`，其他用户位于 `~/.loca
 POCKETBASE_BIN=/absolute/path/to/pocketbase .venv/bin/python -m unittest discover -s tests -v
 ~~~
 
-GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖本地 Pebble CA 的真实 ACME HTTP 验证与证书存储持久化、三个 DNS 插件配置加载、配置失败回滚、安装位置自动识别、任意当前目录恢复安装、自定义目录、自动生成管理员、网页首次修改邮箱和密码、网页与终端成员管理、密码输错原地重试、公网 HTTP、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启和冷备份。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
+GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖本地 Pebble CA 的真实 HTTP-01 和 TLS-ALPN-01 验证、证书持久化、自备证书更换后保持登录、三个 DNS 插件配置加载及错误输入保护、配置失败回滚、安装位置自动识别、任意当前目录恢复安装、自定义目录、自动生成管理员、网页首次修改邮箱和密码、网页与终端成员管理、密码输错原地重试、公网 HTTP、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启和冷备份。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
 
 DNS 服务商 API 权限与插件参数见 [Cloudflare 插件](https://github.com/caddy-dns/cloudflare)、[阿里云插件](https://github.com/caddy-dns/alidns)、[腾讯云 DNSPod 插件](https://github.com/caddy-dns/tencentcloud)。
 

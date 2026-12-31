@@ -1,4 +1,4 @@
-"""Real ACME HTTP challenge against a disposable local Pebble CA, never a public CA."""
+"""Real HTTP-01 and TLS-ALPN-01 challenges against a disposable local Pebble CA."""
 import http.client
 import json
 import os
@@ -64,18 +64,38 @@ def test_automatic_https(deployment, manage, member_password):
         settings = deployment.values | {'MEDIADOCK_MODE': 'auto', 'MEDIADOCK_ORIGIN': 'https://mediadock.example.test:18443',
                     'MEDIADOCK_BIND': '127.0.0.1', 'MEDIADOCK_ALLOW_HTTP': '0', 'MEDIADOCK_TLS_PORT': '18443',
                     'MEDIADOCK_ACME_METHOD': 'http', 'MEDIADOCK_ACME_PROVIDER': 'none'}
-        text = caddyfile(settings).replace('issuer acme {', 'issuer acme {\n      dir https://mediadock-pebble.test:14000/dir\n      trusted_roots /etc/mediadock/pebble-server.pem')
+        # Distinct DNS names ensure each method has to obtain its own certificate.
+        tls_host = 'tls.mediadock.example.test'
+        tls_settings = settings | {'MEDIADOCK_ACME_METHOD': 'tls', 'MEDIADOCK_TLS_PORT': '443',
+                                   'MEDIADOCK_ORIGIN': 'https://' + tls_host}
+        second_site = caddyfile(tls_settings).split('\n}\n', 1)[1]
+        text = (caddyfile(settings) + second_site).replace('issuer acme {', 'issuer acme {\n      dir https://mediadock-pebble.test:14000/dir\n      trusted_roots /etc/mediadock/pebble-server.pem')
+        assert text.count('dir https://mediadock-pebble.test:14000/dir') == 2
         (acme / 'Caddyfile').write_text(text)
         # Pebble validates HTTP on Docker port 8080 with real DNS and HTTP requests.
         # No host port 80/443 or public DNS names are needed by this isolated fixture.
         overlay = {'services': {'autohttps': {'ports': ['0.0.0.0:18443:8443'],
-                   'networks': {'default': {'aliases': ['mediadock.example.test']}}}}}
+                   'networks': {'default': {'aliases': ['mediadock.example.test', tls_host]}}}}}
         (hosted / 'compose.auto.yaml').write_text(json.dumps(overlay))
         save_settings(hosted / '.env', settings)
         print('Testing real ACME issuance using the isolated Pebble CA.', flush=True)
-        manage('build' if os.environ.get('MEDIADOCK_BUILD_FROM_SOURCE') == '1' else 'start')
+        installation = manage('build' if os.environ.get('MEDIADOCK_BUILD_FROM_SOURCE') == '1' else 'start')
+        if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
+            assert '将尝试使用宿主机网络从源码构建' not in installation
         deployment.load()
         deployment.certificate_status()
+        print('Checking the distinct certificate obtained using TLS-ALPN-01.', flush=True)
+        tls_context = ssl.create_default_context(cafile=str(root))
+        for attempt in range(40):
+            try:
+                with socket.create_connection(('127.0.0.1', 18443), timeout=5) as raw:
+                    with tls_context.wrap_socket(raw, server_hostname=tls_host) as secured:
+                        assert ('DNS', tls_host) in secured.getpeercert()['subjectAltName']
+                break
+            except OSError:
+                if attempt == 39:
+                    raise
+                time.sleep(.5)
         connection = http.client.HTTPSConnection('mediadock.example.test', 18443,
                      context=ssl.create_default_context(cafile=str(root)))
         connection.sock = connection._context.wrap_socket(socket.create_connection(('127.0.0.1', 18443)),
