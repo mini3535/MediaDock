@@ -1,6 +1,6 @@
 # MediaDock 托管版完整部署指南
 
-托管版 v0.6.0。管理员开通、停用和管理成员，成员登录后只能处理自己的作品和文件。公开页面没有注册入口。原 x-download 本地版独立保留，账号、平台 Cookie 和缓存不会互通。
+托管版 v0.6.1。管理员开通、停用和管理成员，成员登录后只能处理自己的作品和文件。公开页面没有注册入口。原 x-download 本地版独立保留，账号、平台 Cookie 和缓存不会互通。
 
 ## 1 准备服务器
 
@@ -14,9 +14,18 @@
 
 ## 2 安装并选择访问方式
 
+先按自己的情况选，默认推荐免密钥方式。
+
+| 部署方式 | 需要令牌 | 证书续期 |
+| --- | --- | --- |
+| 已有宝塔、1Panel、Nginx 或 Caddy 反代 | 不需要 | 原站点负责 |
+| 80 或 443 可用，自动申请证书 | 不需要 | MediaDock 自动续期 |
+| 导入已有证书 | 不需要 | 原签发工具负责，可自动同步 |
+| Cloudflare DNS 自动验证 | 首次需要，同域名复用 | MediaDock 自动续期 |
+
 ### 已有域名，快速开启 HTTPS
 
-将自己的域名解析到本机公网 IP 后，在 SSH 终端运行以下命令。按提示输入域名，例如 `media.example.com`。希望指定网页端口时可输入 `media.example.com:19443`。
+将自己的域名解析到本机公网 IP 后，在 SSH 终端运行以下命令。按提示输入域名，例如 `media.example.com`。希望指定网页端口时可输入 `media.example.com:8443`。
 
 ~~~bash
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh --https
@@ -29,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/inst
 | 需要 | 命令 |
 |---|---|
 | 已下载新版安装器，直接填域名 | `sh mediadock-install.sh --https media.example.com` |
-| 首次安装指定网页端口和目录 | `sh mediadock-install.sh --https media.example.com:19443 /opt/apps/my-media` |
+| 首次安装指定网页端口和目录 | `sh mediadock-install.sh --https media.example.com:8443 /opt/apps/my-media` |
 | 已安装新版，切换到自动证书 | `mediadock https media.example.com` |
 | 查看网址与证书签发状态 | `mediadock info` 和 `mediadock cert-status` |
 
@@ -61,7 +70,7 @@ sh mediadock-install.sh /opt/apps/my-media
 |---|---|---|
 | 1 我只有 IP，想先试用 | 仅本机、同一可信网络或临时对外开放 | `http://203.0.113.10:18115` |
 | 2 我已经有网站管理工具 | 复用宝塔、Nginx 或 Caddy 的站点入口 | `https://media.example.com` |
-| 3 我有域名，想独立运行 HTTPS | 默认自动申请，或导入已有证书 | `https://media.example.com:18443` |
+| 3 我有域名，想独立运行 HTTPS | 默认自动申请，或导入已有证书 | `https://media.example.com:8443` |
 
 核对预计地址时按回车应用，按 `P` 换网页端口，按 `A` 设置内部应用和账号管理端口，自动 HTTPS 下按 `D` 修正域名、按 `V` 改验证方式。已有配置优先沿用原端口。需要单独换端口时，直接运行 `mediadock port` 即可。
 
@@ -83,26 +92,36 @@ sh mediadock-install.sh /opt/apps/my-media
 |---|---|---|
 | 80 和 443 都空闲 | Caddy 可使用 HTTP 或 TLS 验证。指定其他网页端口时通过 80 验证 | 443 |
 | 只有 443 空闲 | TLS 验证，公网 443 要能直达服务器 | 443 |
-| 只有 80 空闲 | HTTP 验证，公网 80 要能直达服务器 | 18443 或其他空闲端口 |
-| 两个都被占用 | 自动检查已有网站能否代为提供验证文件 | 18443 或其他空闲端口 |
+| 只有 80 空闲 | HTTP 验证，公网 80 要能直达服务器 | 8443 或其他空闲端口 |
+| 两个都被占用 | 自动检查已有网站能否代为提供验证文件 | 8443 或其他空闲端口 |
 
 **两个端口都被占用时**，已有网站仍可通过公网 80 帮忙验证。安装器检查常用的宝塔、Nginx、1Panel 和部分 Docker 网站目录，在 `.well-known/acme-challenge/` 临时写入随机文件，使用所填域名向本机 80 请求同一文件。可以读回正确内容才采用该目录。检测也支持同一域名、同一路径跳转到有可信证书的 443 站点。安装器不会改写现有网站配置或重启原网站。只把网站的验证子目录挂入证书容器，账号和证书私钥始终保存在独立数据卷内。请保持原网站可访问、验证目录可写，方便后续自动续期。
 
-**没有找到可用网站时**，终端会保留刚刚填写的域名和端口。可以重新检测、指定这个域名的网站根目录、使用已有网站反向代理、导入现成证书，或主动选择 DNS 验证。若 443 可用，也可以直接换回 443。仅把网页端口换成 18443 不能证明域名归属。详见[证书机构的域名验证说明](https://letsencrypt.org/zh-cn/docs/challenge-types/)。
+**没有找到可用网站时**，终端会保留刚刚填写的域名和端口。可以重新检测、指定这个域名的网站根目录、使用已有网站反向代理、导入现成证书，或主动选择 DNS 验证。若 443 可用，也可以直接换回 443。仅把网页端口换成 8443 不能证明域名归属。详见[证书机构的域名验证说明](https://letsencrypt.org/zh-cn/docs/challenge-types/)。
 
 **只有选择 DNS 验证才需要为新授权提供密钥**。支持 Cloudflare、阿里云 DNS、腾讯云 DNSPod 和华为云 DNS。DNSPod 使用腾讯云 SecretId 和 SecretKey。请只授予指定域名所需的解析权限，在服务器终端隐藏输入。直接回车或输入 `0` 返回，已经填写的域名和端口会保留。不要输入登录密码，勿将密钥发到聊天或写入命令。已授权的同一域名可沿用原授权，使用 `mediadock certificate` 可更换。
 
-按第 3 节放行网页和验证所需的端口。等待镜像获取、配置检查、证书申请及 HTTPS 页面检查。打开终端显示的最终网址，包括自定义端口，例如 `https://media.example.com:18443`。手机切换到移动网络后再验证一次。
+选择 Cloudflare 后按下面的步骤完成首次授权。
+
+1. 打开向导显示的 Cloudflare 官方链接，Zone Read、DNS Edit 权限和 MediaDock 名称已经预填。
+2. 选择自己的账号，将区域资源限定为本次域名所属的区域，核对权限后创建令牌。
+3. 将新令牌复制回服务器终端的隐藏输入框。以后同域名重新部署和自动续期会复用授权。
+
+链接只预填创建表单，首次仍需账号所有者确认并复制令牌。MediaDock 使用 Cloudflare [官方令牌模板](https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/)，不会申请管理其他 API 令牌的权限。
+
+按第 3 节放行网页和验证所需的端口。等待镜像获取、配置检查、证书申请及 HTTPS 页面检查。打开终端显示的最终网址，包括自定义端口，例如 `https://media.example.com:8443`。手机切换到移动网络后再验证一次。
 
 Caddy 会持续自动续期证书。请保留所选验证入口和域名解析，并保持到 ACME 服务的出站网络可用。使用 DNS 验证时还需保留服务商授权。证书和 ACME 账号保存在 `mediadock-hosted_certificates` 数据卷，镜像更新和服务重启不会删除它。不要执行带 `--volumes` 或 `-v` 的卸载命令。
 
 DNS 密钥保存在 `hosted/acme/secrets/`，配置回滚备份也可能含有原密钥。请保护这些目录，目录权限为 0700，文件权限为 0600。不会进入 Git、`.env`、Compose 环境变量或命令参数。Caddy 在容器启动后从私有文件读取密钥，不保存展开后的运行配置。Docker 管理员和服务器 root 仍可读取容器进程与这些文件，请保护服务器权限。
 
-使用 CDN 或 DNS 服务商的代理功能时，请确认支持所选 HTTPS 端口。需要通过自选端口直连服务器时，可将该记录设为仅 DNS，并确保解析指向服务器。
+新装 HTTPS 默认先选 443。不可用时优先尝试 8443、2053、2083、2087、2096，这些属于 Cloudflare [支持代理的 HTTPS 端口](https://developers.cloudflare.com/fundamentals/reference/network-ports/)。已有部署和手动指定的端口会优先保留。如果所有兼容端口都不可用，会建议其他空闲端口，并提示橙云代理的限制。网页使用兼容端口也仍需满足证书的域名验证条件。
+
+Cloudflare 橙云代理无法使用 18443、19443 等普通自选端口。可运行 `mediadock port` 改用空闲兼容端口，或将域名设为“仅 DNS”后直连服务器。使用代理时将 SSL/TLS 加密模式设为 Full (strict)，并保留所选端口的防火墙规则。具体代理和验证条件仍需在自己的服务器上核对。
 
 免密钥验证适用于任意域名解析服务商。自动模式目前针对域名，不自动申请 IP 地址证书。
 
-自动证书的镜像标签为 `ghcr.io/mini3535/mediadock-app:v0.6.0-caddy`，包含已有网站验证模块和四个 DNS 插件。默认从公开镜像拉取，失败时可从仓库 Dockerfile 的 autohttps 目标构建。
+自动证书的镜像标签为 `ghcr.io/mini3535/mediadock-app:v0.6.1-caddy`，包含已有网站验证模块和四个 DNS 插件。默认从公开镜像拉取，失败时可从仓库 Dockerfile 的 autohttps 目标构建。
 
 ### 选项 2 使用已有 HTTPS 反向代理
 
@@ -125,7 +144,7 @@ DNS 密钥保存在 `hosted/acme/secrets/`，配置回滚备份也可能含有�
 2. 选择 3，再选 2 使用已有证书，填写域名或 IP，核对自动推荐的 HTTPS 端口，按 `P` 可换端口。
 3. 填入证书和私钥在服务器上的绝对路径。向导会核对私钥匹配、证书生效时间、到期时间、域名或 IP 覆盖，显示剩余有效天数。
 4. 文件复制到私有的 `hosted/tls/`。本模式仅使用所选 HTTPS 端口，不自动申请证书。
-5. 浏览器访问例如 `https://media.example.com:18443`，在到期前由现有证书工具续期。
+5. 浏览器访问例如 `https://media.example.com:8443`，在到期前由现有证书工具续期。
 
 已有证书路径会自动作为下次导入的建议。续期工具更新原 PEM 文件后，可运行下面的命令验证并重载 HTTPS，应用无需重启。
 

@@ -63,8 +63,8 @@ def test_automatic_https(deployment, manage, member_password):
         acme.mkdir(mode=0o700, exist_ok=True)
         (acme / 'secrets').mkdir(mode=0o700, exist_ok=True)
         shutil.copyfile(certificate, acme / 'pebble-server.pem')
-        settings = deployment.values | {'MEDIADOCK_MODE': 'auto', 'MEDIADOCK_ORIGIN': 'https://mediadock.example.test:18443',
-                    'MEDIADOCK_BIND': '127.0.0.1', 'MEDIADOCK_ALLOW_HTTP': '0', 'MEDIADOCK_TLS_PORT': '18443',
+        settings = deployment.values | {'MEDIADOCK_MODE': 'auto', 'MEDIADOCK_ORIGIN': 'https://mediadock.example.test:8443',
+                    'MEDIADOCK_BIND': '127.0.0.1', 'MEDIADOCK_ALLOW_HTTP': '0', 'MEDIADOCK_TLS_PORT': '8443',
                     'MEDIADOCK_ACME_METHOD': 'http', 'MEDIADOCK_ACME_PROVIDER': 'none'}
         # Distinct DNS names ensure each method has to obtain its own certificate.
         tls_host = 'tls.mediadock.example.test'
@@ -76,7 +76,7 @@ def test_automatic_https(deployment, manage, member_password):
         (acme / 'Caddyfile').write_text(text)
         # Pebble validates HTTP on Docker port 8080 with real DNS and HTTP requests.
         # No host port 80/443 or public DNS names are needed by this isolated fixture.
-        overlay = {'services': {'autohttps': {'ports': ['0.0.0.0:18443:8443'],
+        overlay = {'services': {'autohttps': {'ports': ['0.0.0.0:8443:8443'],
                    'networks': {'default': {'aliases': ['mediadock.example.test', tls_host]}}}}}
         (hosted / 'compose.auto.yaml').write_text(json.dumps(overlay))
         save_settings(hosted / '.env', settings)
@@ -90,7 +90,7 @@ def test_automatic_https(deployment, manage, member_password):
         tls_context = ssl.create_default_context(cafile=str(root))
         for attempt in range(40):
             try:
-                with socket.create_connection(('127.0.0.1', 18443), timeout=5) as raw:
+                with socket.create_connection(('127.0.0.1', 8443), timeout=5) as raw:
                     with tls_context.wrap_socket(raw, server_hostname=tls_host) as secured:
                         assert ('DNS', tls_host) in secured.getpeercert()['subjectAltName']
                 break
@@ -98,9 +98,9 @@ def test_automatic_https(deployment, manage, member_password):
                 if attempt == 39:
                     raise
                 time.sleep(.5)
-        connection = http.client.HTTPSConnection('mediadock.example.test', 18443,
+        connection = http.client.HTTPSConnection('mediadock.example.test', 8443,
                      context=ssl.create_default_context(cafile=str(root)))
-        connection.sock = connection._context.wrap_socket(socket.create_connection(('127.0.0.1', 18443)),
+        connection.sock = connection._context.wrap_socket(socket.create_connection(('127.0.0.1', 8443)),
                                                          server_hostname='mediadock.example.test')
         try:
             connection.request('POST', '/api/login', json.dumps({'username': 'compose-test', 'password': member_password}),
@@ -179,7 +179,7 @@ def existing_website(deployment, directory, settings, tls_context):
                     '-v', f'{root}:/site:ro', '--entrypoint', 'python', image, '-m', 'http.server', '8080', '--directory', '/site'],
                    check=True, stdout=subprocess.DEVNULL)
     try:
-        values = settings | {'MEDIADOCK_ORIGIN': f'https://{website}:18443', 'MEDIADOCK_ACME_METHOD': 'webroot'}
+        values = settings | {'MEDIADOCK_ORIGIN': f'https://{website}:8443', 'MEDIADOCK_ACME_METHOD': 'webroot'}
         save_automatic(hosted, values, root=root)
         save_settings(hosted / '.env', values)
         deployment.load()
@@ -190,7 +190,7 @@ def existing_website(deployment, directory, settings, tls_context):
         deployment.validate_configuration()
         deployment.launch()
         def current():
-            with socket.create_connection(('127.0.0.1', 18443), timeout=5) as raw:
+            with socket.create_connection(('127.0.0.1', 8443), timeout=5) as raw:
                 with tls_context.wrap_socket(raw, server_hostname=website) as secure:
                     return secure.getpeercert(binary_form=True)
         first = current()

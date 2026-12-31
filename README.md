@@ -11,15 +11,28 @@
 
 通过 SSH 登录 Linux 服务器。需要 amd64 或 arm64、Docker Engine 28+、Compose 2.24+、Python 3.10+、Git 和 curl。自备证书需要 OpenSSL。
 
+**优先免密钥部署。只有选择 DNS 自动验证，才需要首次授权。**
+
+| 部署方式 | 需要令牌 | 证书续期 |
+| --- | --- | --- |
+| 已有宝塔、1Panel、Nginx 或 Caddy 反代 | 不需要 | 原站点负责 |
+| 80 或 443 可用，自动申请证书 | 不需要 | MediaDock 自动续期 |
+| 导入已有证书 | 不需要 | 原签发工具负责，可自动同步 |
+| Cloudflare DNS 自动验证 | 首次需要，同域名复用 | MediaDock 自动续期 |
+
 ### 有域名，直接自动申请 HTTPS 证书
 
-先把自己的域名解析到服务器公网 IP。在 SSH 终端运行下面的命令，按提示输入域名，例如 `media.example.com`。想用指定端口可填写 `media.example.com:19443`。
+先把自己的域名解析到服务器公网 IP。在 SSH 终端运行下面的命令，按提示输入域名，例如 `media.example.com`。想用指定端口可填写 `media.example.com:8443`。
 
 ~~~bash
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh --https
 ~~~
 
-MediaDock 自动检测端口、申请证书并持续续期。**通常无需 Cloudflare 账号或 DNS 密钥。** 如果 80、443 已被占用，会尝试借用已有网站的验证目录，网页改用 18443 等空闲端口。证书机构仍需能从公网访问验证入口。没有可用入口时会保留域名和端口，列出可选办法。
+MediaDock 自动检测端口、申请证书并持续续期。**通常只需输入域名。** 如果 80、443 已被占用，会尝试借用已有网站的验证目录，网页优先改用 8443 等空闲兼容端口。证书机构仍需能从公网访问验证入口。没有可用入口时会保留域名和端口，列出可选办法。
+
+如果主动选择 Cloudflare DNS 验证，向导会显示已预填 Zone Read 和 DNS Edit 权限的官方链接。打开后选择账号和所需域名、确认创建，再把令牌复制回服务器一次。同域名重新部署和续期会沿用已有授权。
+
+新装 HTTPS 优先使用 443，其次尝试 8443、2053、2083、2087、2096。已有端口和手动填写的端口会优先保留。使用其他端口且开启 Cloudflare 橙云代理时，按提示改用兼容端口或设置为“仅 DNS”。
 
 首次快捷安装默认使用 `~/mediadock`。已有安装会识别原位置并保留账号，更新会短暂停服，临时下载会清理。可把域名和自选目录一并写进命令，例如 `sh mediadock-install.sh --https media.example.com /opt/apps/my-media`。安装成功后放行网页端口，在浏览器打开终端显示的完整网址。详见[自动证书说明](hosted/README.md#选项-3-独立-https自动申请及续期)。
 
@@ -38,8 +51,8 @@ curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/inst
 | 向导入口 | 下一步 | 打开的地址示例 |
 | --- | --- | --- |
 | **1 我只有 IP，想先试用** | 选择本机、可信局域网或临时对外开放。外部访问需确认 HTTP 明文风险 | `http://203.0.113.10:18115` |
-| **2 我已经有宝塔、Nginx 或 Caddy** | 填最终网址，按提示在已有网站面板新增转发规则，复用 443 | `https://media.example.com` |
-| **3 我有域名，想独立运行 HTTPS** | 自动申请并续期，或导入覆盖域名或 IP 的现成证书 | `https://media.example.com:18443` |
+| **2 我已经有宝塔、1Panel、Nginx 或 Caddy** | 填最终网址，按提示在已有网站面板新增转发规则，复用 443 | `https://media.example.com` |
+| **3 我有域名，想独立运行 HTTPS** | 自动申请并续期，或导入覆盖域名或 IP 的现成证书 | `https://media.example.com:8443` |
 
 **旧版卡在 Cloudflare API Token 输入框**，按 `Ctrl+C` 退出，重新运行上方带 `--https` 的下载命令。新版只有主动选择 DNS 验证才会要求新密钥，直接回车或输入 `0` 可以返回。已有网站无法代为验证时，可选第 2 项接入原网站，或在第 3 项导入证书。
 

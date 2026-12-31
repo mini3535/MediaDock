@@ -3,7 +3,7 @@
 set -eu
 case "${1:-}" in
     -h|--help)
-        printf '%s\n' '用法  sh mediadock-install.sh [安装目录]' '自动 HTTPS  sh mediadock-install.sh --https [域名[:端口]] [安装目录]' '例如  sh mediadock-install.sh --https media.example.com:18443' '快捷模式首次安装默认在 ~/mediadock，已有项目会复用原位置。' '不指定目录时自动识别已有安装。首次安装可交互选择任意目录，建议值为 ~/mediadock。' '更新和重试可在任意目录重新运行本脚本，无需先 cd。'
+        printf '%s\n' '用法  sh mediadock-install.sh [安装目录]' '自动 HTTPS  sh mediadock-install.sh --https [域名[:端口]] [安装目录]' '例如  sh mediadock-install.sh --https media.example.com:8443' '快捷模式首次安装默认在 ~/mediadock，已有项目会复用原位置。' '不指定目录时自动识别已有安装。首次安装可交互选择任意目录，建议值为 ~/mediadock。' '更新和重试可在任意目录重新运行本脚本，无需先 cd。'
         exit 0 ;;
     --https)
         [ "$#" -le 3 ] || { printf '%s\n' '用法  sh mediadock-install.sh --https [域名[:端口]] [安装目录]' >&2; exit 1; } ;;
@@ -65,7 +65,7 @@ def quick_site():
                 and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in hostname.split('.'))
                 and (not colon or (re.fullmatch('[1-9][0-9]{0,4}', number) and int(number) <= 65535 and number != '80'))):
             return value
-        message = '请填写自己的公网域名，可加 HTTPS 端口，例如 media.example.com:18443。不要填写 IP、协议或路径。'
+        message = '请填写自己的公网域名，可加 HTTPS 端口，例如 media.example.com:8443。不要填写 IP、协议或路径。'
         if len(sys.argv) > 2:
             fail(message)
         print(message)

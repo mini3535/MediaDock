@@ -9,7 +9,7 @@ import shutil
 import socket
 import sys
 
-from . import webroot
+from . import cloudflare, webroot
 from .config import Cancelled, DeployError, ask, host, selection
 
 PROVIDERS = {
@@ -59,7 +59,7 @@ def has_credentials(hosted, provider):
     return False
 
 
-def choose_provider(hosted, previous=None, replace=False):
+def choose_provider(hosted, previous=None, replace=False, *, hostname=None):
     print('域名解析服务商  1 Cloudflare  2 阿里云 DNS  3 腾讯云 DNSPod  4 华为云 DNS')
     default = next((k for k, (name, _) in PROVIDERS.items() if name == previous), None)
     provider, fields = PROVIDERS[ask('选择 DNS 服务商，输入 0 返回', default, lambda v: selection(v, PROVIDERS))]
@@ -67,6 +67,8 @@ def choose_provider(hosted, previous=None, replace=False):
         print('沿用已保存的 DNS 授权。更换授权可使用 mediadock certificate。')
         return provider, None
     print('请使用仅授权所需域名和 DNS 记录管理权限的密钥，密钥只写入服务器私有文件。')
+    if provider == 'cloudflare':
+        cloudflare.authorization_help(hostname)
     return provider, {name: secret(prompt) for name, prompt in fields}
 
 

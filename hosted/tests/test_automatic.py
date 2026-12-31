@@ -11,8 +11,9 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
-from deployment import webroot
+from deployment import cloudflare, webroot
 from deployment.acme import secret
 from deployment.cli import Deployment, main
 from deployment.config import Cancelled, DeployError, read_settings, save_settings, wizard
@@ -47,7 +48,7 @@ class AutomaticTests(unittest.TestCase):
         return json.loads((self.hosted / 'compose.auto.yaml').read_text())['services']['autohttps']
 
     def test_no_menu_or_credentials_with_either_public_port(self):
-        for port80, port443, method, number in ((True, True, 'both', 443), (True, False, 'http', 18443), (False, True, 'tls', 443)):
+        for port80, port443, method, number in ((True, True, 'both', 443), (True, False, 'http', 8443), (False, True, 'tls', 443)):
             with self.subTest(method=method), patch('deployment.webroot.probe', side_effect=AssertionError('unnecessary probe')):
                 (self.hosted / '.env').unlink(missing_ok=True)
                 self.detect.return_value = report(port80, port443)
@@ -61,6 +62,39 @@ class AutomaticTests(unittest.TestCase):
                 self.assertEqual('0.0.0.0:80:8080' in self.overlay()['ports'], port80)
                 self.assertNotIn('volumes', self.overlay())
         self.getpass.assert_not_called()
+
+    def test_busy_default_prefers_another_proxy_compatible_port(self):
+        checked = []
+        self.detect.return_value = report(True, False)
+        def busy(bind, number, service):
+            checked.append(number)
+            if number in (443, 8443, 2053):
+                raise DeployError('occupied')
+        values = self.configure(automatic=HOST, available=busy)
+        self.assertEqual(values['MEDIADOCK_ORIGIN'], 'https://' + HOST + ':2083')
+        self.assertEqual(values['MEDIADOCK_ACME_METHOD'], 'http')
+        self.assertNotIn(8444, checked)
+        self.assertEqual(self.overlay()['ports'], ['0.0.0.0:2083:8443', '0.0.0.0:80:8080'])
+
+    def test_existing_nonstandard_port_survives_upgrade_and_gets_proxy_guidance(self):
+        self.detect.return_value = report(True, False)
+        before = self.configure(automatic=HOST + ':18443')
+        self.output.truncate(0)
+        self.output.seek(0)
+        self.assertEqual(self.configure(automatic=HOST), before)
+        self.assertIn('Cloudflare 橙云代理', self.output.getvalue())
+        self.assertIn('仅 DNS', self.output.getvalue())
+        self.getpass.assert_not_called()
+
+    def test_all_proxy_ports_busy_falls_back_with_clear_guidance(self):
+        self.detect.return_value = report(True, False)
+        def busy(bind, number, service):
+            if number in cloudflare.HTTPS_PORTS:
+                raise DeployError('occupied')
+        values = self.configure(automatic=HOST, available=busy)
+        self.assertEqual(values['MEDIADOCK_TLS_PORT'], '8444')
+        self.assertIn('仅 DNS', self.output.getvalue())
+        self.assertEqual(values['MEDIADOCK_ACME_METHOD'], 'http')
 
     def test_quick_custom_port_and_busy_port_suggestion(self):
         self.detect.return_value = report(True, True)
@@ -77,10 +111,10 @@ class AutomaticTests(unittest.TestCase):
     def test_quick_install_with_existing_website_uses_only_challenge_mount(self):
         with patch('deployment.webroot.served', return_value=True):
             values = self.configure(automatic=HOST)
-        self.assertEqual(values['MEDIADOCK_ORIGIN'], 'https://' + HOST + ':18443')
+        self.assertEqual(values['MEDIADOCK_ORIGIN'], 'https://' + HOST + ':8443')
         self.assertEqual(values['MEDIADOCK_ACME_METHOD'], 'webroot')
         self.assertEqual(values['MEDIADOCK_ACME_PROVIDER'], 'none')
-        self.assertEqual(self.overlay()['ports'], ['0.0.0.0:18443:8443'])
+        self.assertEqual(self.overlay()['ports'], ['0.0.0.0:8443:8443'])
         self.assertEqual(self.overlay()['volumes'], [{'type': 'bind', 'target': webroot.MOUNT,
                          'source': str(self.site / webroot.SUFFIX), 'bind': {'create_host_path': False}}])
         self.assertFalse(list((self.site / webroot.SUFFIX).iterdir()))
@@ -171,13 +205,35 @@ class AutomaticTests(unittest.TestCase):
         with patch('deployment.webroot.served', return_value=False), patch('sys.stdin.isatty', return_value=True):
             values = self.configure(['4', '1'], automatic=HOST)
         self.assertEqual(values['MEDIADOCK_ACME_PROVIDER'], 'cloudflare')
+        self.assertIn(cloudflare.token_url(HOST), self.output.getvalue())
+        self.output.truncate(0)
+        self.output.seek(0)
         self.assertEqual(self.configure(automatic=HOST), values)
+        self.assertNotIn('dash.cloudflare.com', self.output.getvalue())
         self.getpass.assert_called_once()
         self.assertNotIn('test-credential', self.output.getvalue())
         with patch('deployment.webroot.served', return_value=True):
             other = self.configure(automatic='other.example.test')
         self.assertEqual(other['MEDIADOCK_ACME_METHOD'], 'webroot')
         self.assertEqual(list((self.hosted / 'acme/secrets').iterdir()), [])
+
+    def test_cloudflare_template_requests_only_certificate_permissions(self):
+        self.getpass.side_effect = ['private-test-token']
+        with patch('deployment.webroot.served', return_value=False), patch('sys.stdin.isatty', return_value=True):
+            self.configure(['4', '1'], automatic=HOST)
+        output = self.output.getvalue()
+        link = next(line for line in output.splitlines() if line.startswith('https://dash.cloudflare.com/'))
+        target = urlsplit(link)
+        query = parse_qs(target.query)
+        self.assertEqual(target.netloc, 'dash.cloudflare.com')
+        self.assertEqual(query['to'], ['/:account/api-tokens'])
+        self.assertEqual(json.loads(query['permissionGroupKeys'][0]), [
+            {'key': 'zone', 'type': 'read'}, {'key': 'dns', 'type': 'edit'}])
+        self.assertIn(HOST, query['name'][0])
+        self.assertNotIn('zoneId', query)
+        self.assertNotIn('accountId', query)
+        self.assertIn('将区域资源限定为', output)
+        self.assertNotIn('private-test-token', output)
 
     def test_old_webroot_mount_is_removed_on_switch_and_restorable(self):
         with patch('deployment.webroot.served', return_value=True):

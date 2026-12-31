@@ -10,6 +10,8 @@ def detect(available):
     tools = [name for name in ('nginx', 'caddy') if shutil.which(name)]
     if Path('/www/server/panel').is_dir():
         tools.append('宝塔面板')
+    if Path('/opt/1panel').is_dir():
+        tools.append('1Panel')
     active = set()
     for entry in Path('/proc').glob('[0-9]*/comm'):
         try:
@@ -34,7 +36,7 @@ def detect(available):
     except (OSError, subprocess.TimeoutExpired):
         pass
     ports = {}
-    for number, service in ((80, 'autohttps'), (443, 'autohttps'), (18115, 'mediadock'), (18443, 'tls')):
+    for number, service in ((80, 'autohttps'), (443, 'autohttps'), (8443, 'tls'), (18115, 'mediadock')):
         try:
             available('0.0.0.0', number, service)
             ports[number] = True
@@ -53,6 +55,7 @@ def show(report, *, quick=False):
         print(f'  TCP {number}  ' + ('可用' if free else '已占用或当前无法绑定'))
     if quick:
         return
+    print('优先免密钥部署，只有选择 DNS 自动验证才需要首次授权。')
     if report['active']:
         print('已有网站可选 2。希望自动申请证书并用独立端口时选 3。')
     if report['ports'][80] or report['ports'][443]:

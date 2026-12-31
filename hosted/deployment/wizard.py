@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import acme, environment, webroot
+from . import acme, cloudflare, environment, webroot
 from .certificates import inspect_certificate, save_pair
 from .config import (Cancelled, DeployError, LoopbackMismatch, ask, existing_file, host, origin, port,
                      read_settings, save_settings, selection, suggested_host)
@@ -128,7 +128,7 @@ class Ports:
     def __init__(self, available):
         self.available = available
 
-    def choose(self, label, default, bind, service, used, *, manual=False, exact=None):
+    def choose(self, label, default, bind, service, used, *, manual=False, exact=None, preferred=()):
         def check(value):
             number = port(value)
             if exact and number != exact:
@@ -139,7 +139,7 @@ class Ports:
                 self.available(bind, number, service)
             return number
         if not manual:
-            for number in (int(default), *range(int(default) + 1, min(int(default) + 12, 65536)), 19115, 19443):
+            for number in dict.fromkeys((int(default), *preferred, *range(int(default) + 1, min(int(default) + 12, 65536)), 19115, 19443)):
                 try:
                     check(str(number))
                 except DeployError as error:
@@ -196,14 +196,14 @@ def configure(hosted, available, edit=None, *, automatic=None):
             if number == 80:
                 raise DeployError('80 用于域名验证，请改用 443 或其他 HTTPS 网页端口。')
         elif old_mode not in ('auto', 'tls') or (old_number == 443 and not report['ports'][443]):
-            number = 443 if report['ports'][443] else 18443
+            number = 443 if report['ports'][443] else 8443
         if old.hostname != hostname or method != 'dns':
             method = None
         bind, mode = '127.0.0.1', 'auto'
     elif edit is None:
         preferred = environment.show(report)
         print('\n1  我只有 IP，想先试用（本机、可信内网或临时对外开放）')
-        print('2  我已经用宝塔、Nginx 或 Caddy 管理网站，沿用现有 HTTPS 入口')
+        print('2  我已有宝塔、1Panel、Nginx 或 Caddy，沿用现有 HTTPS 入口')
         print('3  我有域名，让 MediaDock 自动申请和续期 HTTPS 证书（也可导入已有证书）')
         print('0  返回，不改设置')
         choice = ask('请选择最符合你的情况', {'local': '1', 'http': '1', 'proxy': '2', 'tls': '3', 'auto': '3'}.get(old_mode, preferred),
@@ -243,9 +243,9 @@ def configure(hosted, available, edit=None, *, automatic=None):
             mode = 'auto' if kind == '1' else 'tls'
             hostname = prompt('公网域名，不含协议和端口' if mode == 'auto' else '证书覆盖的域名或 IP',
                               old.hostname if old.scheme == 'https' else None, acme.domain if mode == 'auto' else host)
-            number = old_number if old_mode in ('auto', 'tls') else (443 if report['ports'][443] else 18443)
+            number = old_number if old_mode in ('auto', 'tls') else (443 if report['ports'][443] else 8443)
             if number == 443 and not report['ports'][443]:
-                number = 18443
+                number = 8443
     elif edit == 'domain':
         if mode in ('local', 'http') and bind != '0.0.0.0':
             raise DeployError('本机和内网地址与监听网卡绑定，请用 mediadock configure 选择访问范围。')
@@ -283,7 +283,9 @@ def configure(hosted, available, edit=None, *, automatic=None):
         if method in HTTP_PORT_METHODS:
             excluded.add(80)
         return ports.choose('浏览器访问端口', number, bind if http else '0.0.0.0', service,
-                            excluded, manual=manual, exact=443 if method == 'tls' else None)
+                            excluded, manual=manual, exact=443 if method == 'tls' else None,
+                            preferred=tuple(p for p in cloudflare.HTTPS_PORTS if p != 443 or report['ports'][443])
+                            if not http and number in cloudflare.HTTPS_PORTS else ())
 
     if edit == 'port' and method == 'tls':
         raise DeployError('当前 TLS 验证必须使用公网端口 443。请先运行 mediadock certificate 改用 HTTP 或 DNS 验证。')
@@ -303,6 +305,8 @@ def configure(hosted, available, edit=None, *, automatic=None):
     while True:
         address = site('http' if http else 'https', hostname, number)
         print(f'\n预计访问地址  {address}')
+        if mode in ('auto', 'tls'):
+            cloudflare.port_hint(number)
         if method:
             print('自动申请并续期。' + EXPLANATIONS[method])
             if method == 'webroot':
@@ -389,7 +393,7 @@ def configure(hosted, available, edit=None, *, automatic=None):
                         if reuse_dns:
                             print('沿用已保存的 DNS 授权。')
                         else:
-                            provider, credentials = acme.choose_provider(hosted, previous_provider, replace=edit == 'certificate')
+                            provider, credentials = acme.choose_provider(hosted, previous_provider, replace=edit == 'certificate', hostname=hostname)
                     except Cancelled:
                         print('未保存新的密钥。域名和网页端口已保留。')
                         method = validation(report, number=number)
