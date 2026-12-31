@@ -20,7 +20,7 @@ from mediadock import jobs
 from mediadock.jobs import AtCapacity, Jobs, media_file, merge_command
 from mediadock.media import MAX_BYTES, MAX_PICTURES, links, public_link
 from mediadock.public_pages import MediaError, gallery, kuaishou
-from mediadock.worker import candidates, choose, download, gallery_zip, outbound_only, Transfer
+from mediadock.worker import candidates, choose, download, gallery_zip, outbound_only, preview_rows, Transfer
 
 MP4 = bytes.fromhex('000000146674797069736f6d0000000069736f6d')
 FFMPEG = os.environ.get('FFMPEG_BIN') or shutil.which('ffmpeg')
@@ -131,6 +131,23 @@ class MediaTests(unittest.TestCase):
             choose(options[:1], 'auto', 'mp4')
         with self.assertRaisesRegex(MediaError, 'format'):
             choose(options, '480', 'mp4')
+
+    def test_preview_selection_never_silently_changes_resolution(self):
+        base = {'url': 'https://example.test/media', 'ext': 'mp4', 'filesize': 5000, 'height': 480}
+        options = candidates({'formats': [base, base | {'height': 720, 'filesize': MAX_BYTES + 1}]})
+        self.assertEqual(choose(options, '720', 'mp4')[0]['height'], 480)
+        with self.assertRaisesRegex(MediaError, 'limit'):
+            choose(options, '720', 'mp4', exact=True)
+        with self.assertRaisesRegex(MediaError, 'changed'):
+            choose(options, '1080', 'mp4', exact=True)
+        self.assertEqual(choose(options, '480', 'mp4', exact=True)[0]['height'], 480)
+
+    def test_preview_shows_usable_alternative_for_same_quality(self):
+        base = {'url': 'https://example.test/media', 'ext': 'mp4', 'filesize': 31000, 'height': 720}
+        options = candidates({'formats': [base | {'tbr': 5000, 'filesize': MAX_BYTES + 1}, base,
+                                          base | {'height': 1080, 'filesize': MAX_BYTES + 1}]})
+        self.assertEqual([item['height'] for item in preview_rows(options)], [720, 1080])
+        self.assertEqual(preview_rows(options)[0], choose(options, '720', 'mp4', exact=True)[0])
 
     @unittest.skipUnless(FFMPEG, 'ffmpeg is needed for a real mux test')
     def test_mux_local_video_with_silent_audio_mp4_and_webm(self):

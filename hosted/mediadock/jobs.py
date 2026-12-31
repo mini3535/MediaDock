@@ -78,6 +78,7 @@ class Job:
     url: str = field(repr=False)
     output: str = 'auto'
     preview: bool = False
+    exact: bool = False
     expires: float = 0
     status: str = 'running'
     phase: str = '解析作品'
@@ -137,7 +138,7 @@ class Jobs:
         job = self.entries.pop(key)
         shutil.rmtree(job.directory, ignore_errors=True)
 
-    def submit(self, owner, url, platform, quality, on_complete=None, *, output='auto', preview=False):
+    def submit(self, owner, url, platform, quality, on_complete=None, *, output='auto', preview=False, exact=False):
         self.sweep()
         owned = [job for job in self.entries.values() if job.owner == owner]
         if any(job.status == 'running' for job in owned):
@@ -157,7 +158,7 @@ class Jobs:
         key = secrets.token_hex(16)
         directory = self.directory / key
         directory.mkdir(mode=0o700)
-        job = self.entries[key] = Job(key, owner, platform, quality, int(time.time()), directory, url, output, preview)
+        job = self.entries[key] = Job(key, owner, platform, quality, int(time.time()), directory, url, output, preview, exact)
         task = job.task = asyncio.create_task(self.run(job, on_complete))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -197,7 +198,7 @@ class Jobs:
             base = str(Path(__file__).resolve().parents[1])
             env = {'PATH': os.defpath, 'PYTHONPATH': base, 'PYTHONNOUSERSITE': '1',
                    'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUTF8': '1', 'HOME': str(job.directory)}
-            command = self.command(job.url, job.quality, job.output, job.preview)
+            command = self.command(job.url, job.quality, job.output, job.preview, job.exact)
             code = await self.execute(job, command, env, deadline)
             info = metadata(job.directory / 'result.json')
             if code or not info or job.cancelled:

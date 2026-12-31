@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch, Mock
 
 from deployment import database, health
-from deployment.cli import Deployment
-from deployment.config import DeployError, save_settings, read_settings, wizard
+from deployment.cli import Deployment, main
+from deployment.config import Cancelled, DeployError, LoopbackMismatch, save_settings, read_settings, wizard
 from test_manage import values
 
 
@@ -65,6 +65,49 @@ class Maintenance(unittest.TestCase):
         config = self.wizard('1', '3', '127.0.0.1', '203.0.113.10', '', '', 'HTTP')
         self.assertEqual(config['MEDIADOCK_BIND'], '0.0.0.0')
         self.assertEqual(config['MEDIADOCK_ORIGIN'], 'http://203.0.113.10:18115')
+
+    def test_reinstall_repairs_old_loopback_site_without_resetting_ports(self):
+        old = values(number=19115) | {'MEDIADOCK_BIND': '127.0.0.1', 'MEDIADOCK_ADMIN_PORT': '8901'}
+        content = ''.join(f'{name}={value}\n' for name, value in old.items())
+        self.app.settings.write_text(content)
+        with self.assertRaises(LoopbackMismatch):
+            self.app.load()
+        with patch('deployment.cli.Deployment', return_value=self.app), patch('sys.argv', ['manage.py', 'install']), \
+                patch.object(self.app, 'runtime'), patch.object(self.app, 'existing'), patch.object(self.app, 'shortcut'), \
+                patch.object(self.app, 'apply_configuration') as apply:
+            main()
+            apply.assert_called_once_with(install=True)
+        with self.assertRaises(Cancelled):
+            self.wizard('', '3', '', '', '0')
+        self.assertEqual(self.app.settings.read_text(), content)
+        private = self.wizard('', '', '')
+        self.assertEqual(private['MEDIADOCK_ORIGIN'], 'http://127.0.0.1:19115')
+        self.assertEqual(private['MEDIADOCK_BIND'], '127.0.0.1')
+        self.assertEqual(private['MEDIADOCK_ADMIN_PORT'], '8901')
+        self.app.settings.write_text(content)
+        public = self.wizard('', '3', '', '', 'HTTP')
+        self.assertEqual(public, old | {'MEDIADOCK_BIND': '0.0.0.0'})
+
+    def test_failed_repair_restores_the_private_listener(self):
+        old = values() | {'MEDIADOCK_BIND': '127.0.0.1'}
+        content = ''.join(f'{name}={value}\n' for name, value in old.items())
+        self.app.settings.write_text(content)
+        with patch.object(self.app, 'existing'), patch.object(self.app, 'available'), patch.object(self.app, 'acquire'), \
+                patch.object(self.app, 'firewall'), patch.object(self.app, 'compose'), patch.object(self.app, 'backup_before_upgrade'), \
+                patch.object(self.app, 'launch', side_effect=[DeployError('launch failed'), None]) as launch, \
+                patch('builtins.input', side_effect=['', '3', '', '', 'HTTP']), self.assertRaisesRegex(DeployError, 'launch failed'):
+            self.app.apply_configuration(install=True)
+        self.assertEqual(launch.call_count, 2)
+        self.assertEqual(self.app.values, old)
+        self.assertEqual(self.app.settings.read_text(), content)
+
+    def test_update_uses_fresh_installer_after_fast_forward(self):
+        outputs = [Mock(stdout=value) for value in ('', 'old', '', '', 'new')]
+        with patch('deployment.cli.run', side_effect=outputs), patch.object(self.app, 'start') as start, \
+                patch('deployment.cli.os.execv', side_effect=SystemExit) as launch, self.assertRaises(SystemExit):
+            self.app.update()
+        self.assertEqual(launch.call_args.args[1][1:], [str(self.hosted / 'manage.py'), 'install'])
+        start.assert_not_called()
 
     def test_fallback_and_advanced_ports(self):
         def available(bind, number, service):

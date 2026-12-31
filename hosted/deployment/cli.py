@@ -18,7 +18,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from .config import Cancelled, DeployError, ask, check_port, read_settings, wizard
+from .config import Cancelled, DeployError, LoopbackMismatch, ask, check_port, read_settings, wizard
 from .snapshots import Snapshot, configuration_lock
 from .database import verify
 from . import health
@@ -344,8 +344,13 @@ class Deployment:
     def update(self):
         if run(['git', '-C', self.root, 'status', '--porcelain', '--untracked-files=no'], capture=True).stdout.strip():
             raise DeployError('仓库有本地代码修改，请先保存修改后更新。')
+        before = run(['git', '-C', self.root, 'rev-parse', 'HEAD'], capture=True).stdout
         run(['git', '-C', self.root, 'fetch', 'origin', 'main'])
         run(['git', '-C', self.root, 'merge', '--ff-only', 'origin/main'])
+        if before != run(['git', '-C', self.root, 'rev-parse', 'HEAD'], capture=True).stdout:
+            # Run the new version's validation, migration and backup logic exactly once.
+            print('已获取新版，继续使用新版安装器检查配置并备份账号。', flush=True)
+            os.execv(sys.executable, [sys.executable, str(self.hosted / 'manage.py'), 'install'])
         self.start(upgrade=True, refresh=True)
         print('更新完成，配置和账号数据已保留。浏览器需重新登录。')
         self.info()
@@ -517,7 +522,12 @@ class Deployment:
                     # Remove only this project's HTTPS listeners before restoring ports.
                     self.compose('--profile', 'tls', '--profile', 'auto', 'rm', '-sf', 'tls', 'autohttps', check=False)
                 Snapshot.restore(self.hosted, snapshot.directory)
-                self.load()
+                try:
+                    self.load()
+                except LoopbackMismatch as error:
+                    # Restore the previous private listener only, never infer public consent.
+                    self.values = error.values
+                    print('原来的服务仍限制在本机。请重新运行安装器选择访问范围。')
                 if applied:
                     try:
                         self.launch()
@@ -533,7 +543,15 @@ class Deployment:
                 print('首次安装尚未完成。已保存的配置和账号卷会保留，可重新运行安装入口继续。')
             raise original
         if had_settings:
-            snapshot.commit()
+            try:
+                read_settings(snapshot.directory / '.env')
+            except DeployError:
+                # An invalid legacy URL must not displace the last restorable settings.
+                saved = snapshot.state / ('before-repair-' + snapshot.directory.name.removeprefix('transaction-'))
+                snapshot.directory.replace(saved)
+                print(f'已单独保存修复前的旧设置到 {saved}，可恢复的历史配置保持不变。')
+            else:
+                snapshot.commit()
         else:
             snapshot.discard()
         self.runtime_dns()
@@ -737,7 +755,13 @@ def main():
         if action in ('configure', 'restore') or (action == 'install' and (not deployment.settings.exists() or legacy)):
             deployment.apply_configuration(restore=action == 'restore', install=action == 'install')
             return
-        deployment.load()
+        try:
+            deployment.load()
+        except LoopbackMismatch:
+            if action != 'install':
+                raise
+            deployment.apply_configuration(install=True)
+            return
         deployment.existing()
         while action == 'menu':
             deployment.info()

@@ -49,7 +49,7 @@ const { randomUUID } = require('node:crypto');
     await id('members').getByText('xiaolin').waitFor();
     await check('members');
     await press('dismiss-invite');
-    await id('members').getByText('期限与额度').click();
+    await id('members').locator('li').filter({ hasText: 'xiaolin' }).getByText('期限与额度').click();
     await id('edit-quota').fill('6');
     await press('edit-submit');
     await id('members').getByText(/6 次/).waitFor();

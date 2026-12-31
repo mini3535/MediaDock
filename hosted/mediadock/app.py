@@ -400,15 +400,21 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
         if body.output not in OUTPUTS:
             raise HTTPException(400, '请选择可用的画质和格式。')
         owner = request.state.owner
+        exact = False
         if body.source:
             previous = app.state.jobs.get(owner, body.source)
             if not previous:
                 raise HTTPException(404, '原任务已清理，请重新粘贴链接。')
             if body.url or previous.status == 'running':
                 raise HTTPException(400, '请从一个已结束的任务重试。')
-            if body.quality not in PROFILES and not (
-                previous.status == 'preview' and any(str(item['height']) == body.quality and item['format'] == body.output
-                                                     for item in previous.choices)) and previous.quality != body.quality:
+            if previous.status == 'preview' and not body.preview and body.output != 'auto':
+                if not any(str(item['height'] or 'auto') == body.quality and item['format'] == body.output
+                           for item in previous.choices):
+                    raise HTTPException(400, '请选择预览中列出的格式和清晰度。')
+                exact = True
+            elif previous.exact and not body.preview and (previous.quality, previous.output) == (body.quality, body.output):
+                exact = True
+            elif body.quality not in PROFILES:
                 raise HTTPException(400, '请选择预览中的清晰度。')
             url, platform = previous.url, previous.platform
         else:
@@ -428,7 +434,7 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
         try:
             token = request.state.session.token
             job = app.state.jobs.submit(owner, url, platform, body.quality, on_complete=lambda: app.state.pb.complete(token),
-                                        preview=body.preview, output=body.output)
+                                        preview=body.preview, output=body.output, exact=exact)
         except AtCapacity as exc:
             raise HTTPException(429, str(exc)) from None
         return job.public()

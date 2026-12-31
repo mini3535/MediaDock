@@ -35,6 +35,7 @@ MESSAGES = {
     'network': '连接视频平台失败，请稍后再试。多次失败请让管理员检查服务器网络。',
     'limit': '文件超过 128 MiB，请换较低清晰度或更短的作品。',
     'format': '当前条件下没有兼容格式，请先预览再选其他画质，或改用自动格式。',
+    'changed': '平台已不再提供刚才选择的格式或清晰度，请点“换画质”重新预览。',
     'single': '暂不支持直播、合集或播放列表，请粘贴单个已发布作品的链接。',
     'private': '平台要求登录或限制了访问，请换一个可公开查看且已获授权的作品。',
     'album': '没有找到可打包的公开图片，请确认是图集作品，或改用自动格式。',
@@ -82,8 +83,9 @@ def links(text):
     return [{'url': url, 'platform': platform} for url, platform in choices.items()]
 
 
-def worker_command(url, profile, output='auto', preview=False):
-    return [sys.executable, '-m', 'mediadock.worker', url, profile, output, 'preview' if preview else 'download']
+def worker_command(url, profile, output='auto', preview=False, exact=False):
+    action = 'preview' if preview else 'selected' if exact else 'download'
+    return [sys.executable, '-m', 'mediadock.worker', url, profile, output, action]
 
 
 def image_kind(header):

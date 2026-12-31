@@ -435,6 +435,10 @@ function previewOptions(job, container) {
     start(false, job.id, quality, item.format);
   }, 'primary');
   save.disabled = options.every((row) => row.size > 128 * 2 ** 20);
+  if (save.disabled) {
+    select.selectedIndex = 0;
+    container.append(node('span', 'task-meta warning', '可选格式均超过 128 MiB，请换一个较短的作品。'));
+  }
   container.append(select, save);
 }
 

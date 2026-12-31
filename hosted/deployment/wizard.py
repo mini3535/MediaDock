@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from . import acme, environment
 from .certificates import inspect_certificate, save_pair
-from .config import (Cancelled, DeployError, ask, existing_file, host, origin, port,
+from .config import (Cancelled, DeployError, LoopbackMismatch, ask, existing_file, host, origin, port,
                      read_settings, save_settings, selection, suggested_host)
 
 METHODS = {'1': 'http', '2': 'tls', '3': 'dns'}
@@ -119,9 +119,15 @@ def configure(hosted, available, edit=None):
     hosted = Path(hosted)
     settings = hosted / '.env'
     previous = {}
+    repair = False
     if settings.is_file():
         try:
             previous = read_settings(settings)
+        except LoopbackMismatch as error:
+            if edit:
+                raise
+            previous, repair = error.values, True
+            print('旧版填写了外部网址，但服务只允许本机访问。请在这里重新选择访问范围，原端口会保留。')
         except DeployError as error:
             if edit:
                 raise
@@ -137,7 +143,7 @@ def configure(hosted, available, edit=None):
     bind = previous.get('MEDIADOCK_BIND', '127.0.0.1')
     method = previous.get('MEDIADOCK_ACME_METHOD')
     print('\nMediaDock 访问设置，输入 0 可取消。')
-    if previous:
+    if previous and not repair:
         print('当前地址  ' + old.geturl())
     report = environment.detect(available)
     ports = Ports(available)
@@ -171,7 +177,7 @@ def configure(hosted, available, edit=None):
             else:
                 bind = '0.0.0.0'
                 hostname = prompt('外部浏览器使用的 IP 或域名，不含协议和端口',
-                                  old.hostname if old_mode == 'http' and previous['MEDIADOCK_BIND'] == bind else suggested_host(), external)
+                                  old.hostname if repair or (old_mode == 'http' and previous['MEDIADOCK_BIND'] == bind) else suggested_host(), external)
         elif choice == '2':
             mode = 'proxy'
             print('为该站点新增转发规则，保留已有网站。支持 https://域名:端口。')

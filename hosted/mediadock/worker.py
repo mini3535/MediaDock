@@ -102,21 +102,31 @@ def candidates(result):
                 continue
             tracks.append(audio[kind])
         sizes = [file_size(f) for f in tracks]
-        total = sum(sizes) if all(sizes) else 0
+        total = sum(sizes) if all(sizes) or sum(sizes) > MAX_BYTES else 0
         found.append(({'format': kind, 'height': amount(item.get('height')), 'size': total,
                        'estimated': not all(amount(f.get('filesize')) for f in tracks), 'merge': len(tracks) == 2}, tracks))
     return sorted(found, key=lambda item: (item[0]['height'], item[0]['format'] == 'mp4', not item[0]['merge'],
                                           amount(item[1][0].get('tbr'))), reverse=True)
 
 
-def choose(options, profile, output):
+def preview_rows(options):
+    # For the same resolution, prefer a usable stream over a higher-bitrate oversized one.
+    rows = {}
+    for row, _ in options:
+        key = row['format'], row['height']
+        if key not in rows or (rows[key]['size'] > MAX_BYTES >= row['size']):
+            rows[key] = row
+    return sorted(rows.values(), key=lambda row: row['size'] > MAX_BYTES)[:20]
+
+
+def choose(options, profile, output, *, exact=False):
     cap = None if profile == 'auto' else int(profile)
     matches = [(row, tracks) for row, tracks in options if (output == 'auto' or row['format'] == output)
-               and (not cap or 0 < row['height'] <= cap)]
+               and (row['height'] == (cap or 0) if exact else not cap or 0 < row['height'] <= cap)]
     for row, tracks in matches:
         if row['size'] <= MAX_BYTES and all(amount(t.get('filesize')) <= MAX_BYTES for t in tracks):
             return row, tracks
-    raise MediaError('limit' if matches else 'format')
+    raise MediaError('limit' if matches else 'changed' if exact else 'format')
 
 
 def write_json(name, data):
@@ -205,7 +215,7 @@ def thumbnail(downloader, url):
 
 def download(url, profile, output='auto', action='download'):
     url, platform, extractors = public_link(url)
-    if (profile not in PROFILES and not (profile.isdecimal() and 1 <= int(profile) <= 9999)) or output not in OUTPUTS or action not in ('preview', 'download'):
+    if (profile not in PROFILES and not (profile.isdecimal() and 1 <= int(profile) <= 9999)) or output not in OUTPUTS or action not in ('preview', 'download', 'selected'):
         raise MediaError('format')
     from yt_dlp import YoutubeDL
     options = {
@@ -230,17 +240,12 @@ def download(url, profile, output='auto', action='download'):
                 'pictures': len(pictures), 'duration': amount(result.get('duration'))}
         choices = candidates(result) if not pictures else []
         if action == 'preview':
-            rows, seen = [], set()
-            for item, _ in choices:
-                identity = item['format'], item['height']
-                if identity not in seen:
-                    rows.append(item)
-                    seen.add(identity)
+            rows = preview_rows(choices)
             if pictures:
                 rows = [{'format': 'zip', 'size': 0, 'height': 0, 'merge': False, 'estimated': False}]
             if not rows:
                 raise MediaError('format')
-            meta.update(choices=rows[:20], cover=thumbnail(downloader, result.get('thumbnail')))
+            meta.update(choices=rows, cover=thumbnail(downloader, result.get('thumbnail')))
         elif pictures:
             if output not in ('auto', 'zip'):
                 raise MediaError('format')
@@ -249,7 +254,7 @@ def download(url, profile, output='auto', action='download'):
         else:
             if output == 'zip':
                 raise MediaError('album')
-            row, tracks = choose(choices, profile, output)
+            row, tracks = choose(choices, profile, output, exact=action == 'selected')
             meta.update(format=row['format'], height=row['height'], merge=row['merge'])
             transfer = Transfer(downloader, row['size'])
             for index, track in enumerate(tracks):

@@ -21,6 +21,13 @@ class DeployError(RuntimeError):
     pass
 
 
+class LoopbackMismatch(DeployError):
+    """An old HTTP installation saved an external URL with a loopback listener."""
+    def __init__(self, values):
+        self.values = values
+        super().__init__('旧版设置的网址与访问范围不一致。当前仅监听本机，无法分享这个地址。请运行 mediadock configure 重新选择访问范围。')
+
+
 class Cancelled(Exception):
     pass
 
@@ -88,10 +95,10 @@ def read_settings(path):
         if target.scheme != 'http' or values['MEDIADOCK_ALLOW_HTTP'] != '1':
             raise DeployError('公网 HTTP 模式的绑定或协议配置不匹配。')
         address = ipaddress.ip_address(bind_address(values['MEDIADOCK_BIND']))
-        if address.is_loopback and target.hostname not in (str(address), 'localhost'):
-            raise DeployError('当前仅监听本机，无法分享这个地址。请运行 mediadock configure，重新选择实际访问范围。')
         if (target.port or 80) != numbers[0]:
             raise DeployError('浏览器地址中的 HTTP 端口需要与发布端口一致。')
+        if address.is_loopback and target.hostname not in (str(address), 'localhost'):
+            raise LoopbackMismatch(values)
     else:
         if values['MEDIADOCK_BIND'] != '127.0.0.1' or values['MEDIADOCK_ALLOW_HTTP'] != '0':
             raise DeployError('HTTPS 和本机模式的应用端口应仅绑定回环地址。')

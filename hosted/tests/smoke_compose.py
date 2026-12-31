@@ -179,7 +179,7 @@ def main():
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
         for bindings in details['NetworkSettings']['Ports'].values():
             assert all(item['HostIp'] == binding for item in bindings or [])
-    app_image = 'ghcr.io/mini3535/mediadock-app:v0.5.0'
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.5.1'
     code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')
@@ -311,6 +311,22 @@ def main():
     assert '已有管理员账号' in resumed
     assert '已在副本中校验数据库' in resumed
     login(deployment.values['MEDIADOCK_ORIGIN'])
+
+    if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
+        print('Testing in-place repair of a legacy external URL with a local-only listener.', flush=True)
+        previous = deployment.load()
+        assert previous['MEDIADOCK_MODE'] == 'http' and previous['MEDIADOCK_BIND'] == '0.0.0.0'
+        path = HOSTED / '.env'
+        broken = path.read_text().replace('MEDIADOCK_BIND=0.0.0.0', 'MEDIADOCK_BIND=127.0.0.1')
+        path.write_text(broken)
+        # Declining the final confirmation must not touch the running service or old settings.
+        assert '已返回' in manage('resume', '\n3\n\n\n0\n')
+        assert path.read_text() == broken
+        login(previous['MEDIADOCK_ORIGIN'])
+        repaired = manage('resume', '\n3\n\n\nHTTP\n')
+        assert '旧版填写了外部网址' in repaired and '已在副本中校验数据库' in repaired
+        assert deployment.load() == previous
+        login(previous['MEDIADOCK_ORIGIN'])
 
     logs = deployment.compose('logs', '--no-color', capture=True).stdout
     for secret in (*secrets_used, '/#/pbinstall/'):

@@ -47,7 +47,7 @@ Path('result.json').write_text(json.dumps({'title': '测试文件'}), encoding='
 """
 
 
-def fixture(url, quality, output='auto', preview=False):
+def fixture(url, quality, output='auto', preview=False, exact=False):
     return [sys.executable, '-c', FIXTURE, url, FILE.hex(), str(preview)]
 
 
@@ -66,7 +66,22 @@ class PocketBaseIntegration(unittest.TestCase):
         legacy = cls.directory / 'legacy-migrations'
         legacy.mkdir()
         shutil.copyfile(HOSTED / 'pocketbase/migrations/1760000000_create_members.js', legacy / '1760000000_create_members.js')
+        # Create real member records before the new fields exist, using a test-only migration.
+        cls.legacy_password = secrets.token_urlsafe(24)
+        (legacy / '1760000001_seed_test_members.js').write_text("""
+migrate((app) => {
+  const members = app.findCollectionByNameOrId('members');
+  for (const enabled of [true, false]) {
+    const record = new Record(members);
+    record.set('username', enabled ? 'legacy.active' : 'legacy.disabled');
+    record.set('enabled', enabled);
+    record.setPassword(PASSWORD);
+    app.save(record);
+  }
+});
+""".replace('PASSWORD', json.dumps(cls.legacy_password)))
         old_flags = [item for item in flags if not item.startswith('--migrationsDir=')] + [f'--migrationsDir={legacy}']
+        subprocess.run([pb, 'migrate', 'up', *old_flags], check=True, capture_output=True, timeout=15)
         subprocess.run([pb, 'superuser', 'create', email, root_password, *old_flags],
                        check=True, capture_output=True, timeout=15)
         cls.legacy_admin = email, root_password
@@ -326,6 +341,18 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertEqual(result.json(), {'name': email, 'role': 'admin', 'setup_required': False})
         self.assertEqual(self.a.get('/api/admin/members').status_code, 200)
 
+    def test_migration_preserves_active_and_disabled_members(self):
+        result = self.login(self.a, 'legacy.active', self.legacy_password)
+        self.assertEqual(result.json(), {'name': 'legacy.active'})
+        self.assertEqual(self.a.get('/api/jobs').status_code, 200)
+        self.assertEqual(self.login(self.b, 'legacy.disabled', self.legacy_password).status_code, 401)
+        self.assertEqual(self.login(self.other, *self.legacy_admin).status_code, 200)
+        records = self.other.get('/api/admin/members?q=legacy.').json()['members']
+        self.assertEqual([member['enabled'] for member in records], [True, False])
+        for member in records:
+            self.assertFalse(member['setup_required'])
+            self.assertEqual((member['daily_limit'], member['used_today'], member['expires_on']), (0, 0, ''))
+
     def test_new_member_password_usage_expiry_and_admin_dashboard(self):
         admin, member = self.a, self.b
         self.assertEqual(self.login(admin, *self.legacy_admin).status_code, 200)
@@ -377,6 +404,8 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertNotIn('url', job)
         self.assertEqual(self.b.post('/api/jobs', json={'source': preview}).status_code, 404)
         self.assertEqual(self.b.get(f'/api/jobs/{preview}/cover').status_code, 404)
+        self.assertEqual(self.a.post('/api/jobs', json={'source': preview, 'quality': '1080', 'output': 'mp4'}).status_code, 400)
+        self.assertEqual(self.a.post('/api/jobs', json={'source': preview, 'quality': '720', 'output': 'webm'}).status_code, 400)
         job = self.a.post('/api/jobs', json={'source': preview, 'quality': '720', 'output': 'mp4'}).json()
         self.wait_status(self.a, job['id'], 'ready')
         slow = self.a.post('/api/jobs', json={'url': 'https://youtu.be/slow'}).json()['id']
