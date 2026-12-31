@@ -113,12 +113,12 @@ def read_settings(path):
         domain(target.hostname)
         method = values.get('MEDIADOCK_ACME_METHOD')
         provider = values.get('MEDIADOCK_ACME_PROVIDER')
-        if method not in ('http', 'tls', 'dns'):
+        if method not in ('http', 'tls', 'dns', 'both', 'webroot'):
             raise DeployError('自动 HTTPS 验证方式无效。')
-        if method == 'tls' and numbers[2] != 443:
+        if method in ('tls', 'both') and numbers[2] != 443:
             raise DeployError('TLS 验证需要公网 HTTPS 端口 443。')
-        if method == 'http' and 80 in numbers:
-            raise DeployError('HTTP 验证需要独占公网端口 80，请为其他服务更换端口。')
+        if method in ('http', 'both', 'webroot') and 80 in numbers:
+            raise DeployError('HTTP 验证需要使用公网端口 80，请为项目的其他服务更换端口。')
         if (method == 'dns' and provider not in ('cloudflare', 'alidns', 'tencentcloud', 'huaweicloud')) or (method != 'dns' and provider != 'none'):
             raise DeployError('DNS 验证服务商无效。')
     return values
@@ -182,9 +182,9 @@ def selection(value, choices):
     return value
 
 
-def wizard(hosted, available, edit=None):
+def wizard(hosted, available, edit=None, *, automatic=None):
     from .wizard import configure
-    return configure(hosted, available, edit)
+    return configure(hosted, available, edit, automatic=automatic)
 
 
 def existing_file(value):

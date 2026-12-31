@@ -179,6 +179,31 @@ with open(os.environ['FAKE_LOG'], 'a') as log:
         self.bootstrap('custom app')
         self.assert_location(self.cwd / 'custom app')
 
+    def test_domain_only_quick_install_and_retry_keep_the_same_directory(self):
+        output = self.bootstrap('--https', 'Media.Example.test')
+        self.assertIn('manager install --https media.example.test', output)
+        self.assert_location(self.home / 'mediadock')
+        self.assertIn('识别到已有项目目录', self.bootstrap('--https', 'media.example.test'))
+
+    def test_quick_install_accepts_custom_port_and_location(self):
+        root = self.root / 'my app'
+        output = self.bootstrap('--https', 'media.example.test:19443', root)
+        self.assertIn('manager install --https media.example.test:19443', output)
+        self.assert_location(root)
+        self.container_at(root)
+        output = self.bootstrap('--https', 'media.example.test')
+        self.assertIn('从已有容器识别', output)
+        self.assert_location(root)
+        self.assertFalse((self.home / 'mediadock').exists())
+
+    def test_invalid_quick_site_never_clones_or_replaces_installation(self):
+        for value in ('localhost', '127.0.0.1', 'https://media.example.test', 'media.example.test:65536',
+                      'media.example.test:80', 'media.example.test/some/path', 'bad name.test', 'bad..test'):
+            with self.subTest(value=value):
+                self.assertIn('请填写自己的公网域名', self.bootstrap('--https', value, expected=1))
+        self.assert_no_clone()
+        self.assertFalse(self.record.exists())
+
     def test_first_install_accepts_home_expansion(self):
         self.bootstrap('~/my apps/project')
         self.assert_location(self.home / 'my apps/project')
@@ -218,6 +243,34 @@ with open(os.environ['FAKE_LOG'], 'a') as log:
         self.bootstrap(root, expected=1)
         self.assertEqual((root / 'precious').read_text(), 'keep')
         self.assert_no_clone()
+
+    def test_interactive_https_retries_only_domain_and_keeps_stdin(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        process = subprocess.Popen(['sh', str(INSTALLER), '--https'], cwd=self.cwd, env=self.env,
+                                   stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        os.close(slave)
+        try:
+            os.write(master, b'invalid\nmedia.example.test:19443\n')
+            output = b''
+            deadline = time.monotonic() + 15
+            while b'manager install --https media.example.test:19443' not in output:
+                self.assertLess(time.monotonic(), deadline, output.decode())
+                if select.select([process.stdout], [], [], .1)[0]:
+                    chunk = os.read(process.stdout.fileno(), 4096)
+                    self.assertTrue(chunk, output.decode())
+                    output += chunk
+            os.write(master, b'continue-wizard\n')
+            remaining, _ = process.communicate(timeout=15)
+            output += remaining
+            self.assertEqual(process.returncode, 0, output.decode())
+            self.assertIn('请填写自己的公网域名', output.decode())
+            self.assertIn(b'wizard-input continue-wizard', output)
+            self.assert_location(self.home / 'mediadock')
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
     def test_interactive_directory_prompt_preserves_wizard_input(self):
         master, slave = pty.openpty()

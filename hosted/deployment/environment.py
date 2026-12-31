@@ -43,7 +43,7 @@ def detect(available):
     return {'tools': tools, 'active': sorted(active), 'ports': ports}
 
 
-def show(report):
+def show(report, *, quick=False):
     print('\n正在检测服务器环境，已有服务和配置保持不变。')
     for name in report['tools']:
         print('  已安装  ' + name)
@@ -51,11 +51,12 @@ def show(report):
         print('  正在运行  ' + name)
     for number, free in report['ports'].items():
         print(f'  TCP {number}  ' + ('可用' if free else '已占用或当前无法绑定'))
+    if quick:
+        return
     if report['active']:
-        print('建议选择 2，复用已有 HTTPS 反向代理。请确认对应服务确实负责你的域名。')
-        return '2'
+        print('已有网站可选 2。希望自动申请证书并用独立端口时选 3。')
     if report['ports'][80] or report['ports'][443]:
         print('有域名时建议选择 3 独立 HTTPS，随后仍需核对域名解析和云安全组。')
     else:
-        print('80/443 当前不可用。有域名和 DNS API 权限时可选 3 的 DNS 验证，也可选 2 复用已有网站或在 3 中导入证书。')
-    return '3'
+        print('80 和 443 都已占用或不可用。选 3 可自动检查已有网站能否代为验证，无需密钥。DNS 验证仅在手动选择时需要授权。')
+    return '2' if report['active'] else '3'

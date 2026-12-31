@@ -14,6 +14,10 @@ mediadock/**/__pycache__/
 !pocketbase/accounts.py
 !caddy/
 !caddy/entrypoint.sh
+!caddy/webroot/
+!caddy/webroot/*.go
+!caddy/webroot/go.mod
+!caddy/webroot/go.sum
 **/._*
 **/*.pyc
 !deployment/

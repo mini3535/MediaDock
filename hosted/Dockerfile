@@ -33,7 +33,10 @@ CMD ["python", "-m", "uvicorn", "mediadock.app:app", "--host", "0.0.0.0", "--por
 FROM caddy:2.11.9-builder AS caddy-build
 # Docker publishes the external ports. Caddy listens on 8080/8443, so it
 # can run under cap_drop: ALL without the low-port capability set by xcaddy.
-RUN xcaddy build v2.11.9 \
+COPY caddy/webroot /tmp/mediadock-webroot
+RUN cd /tmp/mediadock-webroot && go test -mod=readonly ./... && cd /usr/bin && \
+    xcaddy build v2.11.9 \
+    --with github.com/mini3535/MediaDock/hosted/caddy/webroot=/tmp/mediadock-webroot \
     --with github.com/caddy-dns/cloudflare@v0.2.4 \
     --with github.com/caddy-dns/alidns@v1.0.29 \
     --with github.com/caddy-dns/huaweicloud@v1.0.1 \

@@ -179,7 +179,7 @@ def main():
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
         for bindings in details['NetworkSettings']['Ports'].values():
             assert all(item['HostIp'] == binding for item in bindings or [])
-    app_image = 'ghcr.io/mini3535/mediadock-app:v0.5.1'
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.6.0'
     code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')

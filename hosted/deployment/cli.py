@@ -105,9 +105,9 @@ class Deployment:
                     return
         check_port(bind, number)
 
-    def configure(self, edit=None):
+    def configure(self, edit=None, *, automatic=None):
         self.existing()
-        self.values = wizard(self.hosted, self.available, edit)
+        self.values = wizard(self.hosted, self.available, edit, automatic=automatic)
 
     def acquire(self, source=False, refresh=False):
         health.public_directory(self)
@@ -143,7 +143,9 @@ class Deployment:
         deadline = time.monotonic() + 180
         attempts = 90 if self.values['MEDIADOCK_MODE'] == 'auto' else 10
         if self.values['MEDIADOCK_MODE'] == 'auto':
-            print('正在等待证书申请和 HTTPS 检查，最长约 3 分钟。DNS 验证还需要 TXT 记录传播。', flush=True)
+            method = self.values.get('MEDIADOCK_ACME_METHOD')
+            extra = '正在等待 DNS 验证记录生效。' if method == 'dns' else '无需 DNS 密钥。'
+            print('正在自动申请证书并检查 HTTPS，最长约 3 分钟。' + extra, flush=True)
         for attempt in range(attempts):
             try:
                 self.verify_local()
@@ -158,7 +160,14 @@ class Deployment:
                 if (attempt == attempts - 1 or time.monotonic() >= deadline):
                     if self.values['MEDIADOCK_MODE'] == 'auto':
                         self.compose('logs', '--tail', '40', 'autohttps', check=False)
-                    raise DeployError('服务已启动，但网页仍无法连接或证书尚未申请成功。请检查域名 A/AAAA、云安全组、验证端口或 DNS API 权限，再运行 mediadock logs。') from error
+                    advice = {'http': '检查公网 TCP 80 是否能直达本机。',
+                              'both': '检查公网 TCP 80 或 443 是否能直达本机。',
+                              'tls': '检查公网 TCP 443 是否直达本机，避免 CDN 代答。',
+                              'webroot': '检查原网站的公网 80 端口能否访问 /.well-known/acme-challenge/ 下的文件。',
+                              'dns': '检查 DNS 授权和 TXT 记录是否生效。'}
+                    step = advice.get(self.values.get('MEDIADOCK_ACME_METHOD'), '请检查网页端口和证书。')
+                    raise DeployError('网页或证书暂未就绪。请核对域名解析和云安全组。' + step +
+                                      '运行 mediadock logs 查看详情，或用 mediadock configure 改用其他方式。') from error
                 time.sleep(2 if self.values['MEDIADOCK_MODE'] == 'auto' else 1)
 
     def verify_local(self):
@@ -381,8 +390,10 @@ class Deployment:
             print('仅允许可信内网设备访问，请勿在云平台向公网放行。')
             return
         numbers = [self.values['MEDIADOCK_TLS_PORT' if mode in ('tls', 'auto') else 'MEDIADOCK_HTTP_PORT']]
-        if mode == 'auto' and self.values['MEDIADOCK_ACME_METHOD'] == 'http':
+        if mode == 'auto' and self.values['MEDIADOCK_ACME_METHOD'] in ('http', 'both'):
             numbers.append('80')
+        if mode == 'auto' and self.values['MEDIADOCK_ACME_METHOD'] == 'webroot':
+            print('请保持原网站的公网 TCP 80 可访问，供自动申请和续期验证使用。本项目不接管此端口。')
         for number in numbers:
             self.firewall_port(number)
 
@@ -483,7 +494,7 @@ class Deployment:
             self.compose('run', '--rm', '--no-deps', '-T', service, *executable, 'validate', '--config', configuration, '--adapter', 'caddyfile')
 
     @configuration_lock
-    def apply_configuration(self, *, restore=False, install=False, edit=None):
+    def apply_configuration(self, *, restore=False, install=False, edit=None, automatic=None):
         previous = self.hosted / 'state/configuration/previous'
         if restore and not (previous / '.env').is_file():
             raise DeployError('未找到可恢复的上一次配置。')
@@ -497,7 +508,9 @@ class Deployment:
             if restore:
                 Snapshot.restore(self.hosted, previous)
             else:
-                if edit:
+                if automatic is not None:
+                    self.configure(automatic=automatic)
+                elif edit:
                     self.configure(edit)
                 else:
                     self.configure()
@@ -736,11 +749,17 @@ class Deployment:
 def main():
     os.umask(0o077)
     action = sys.argv[1] if len(sys.argv) == 2 else 'menu' if len(sys.argv) == 1 else ''
-    actions = ('install', 'menu', 'info', 'status', 'logs', 'start', 'restart', 'stop', 'update', 'backup',
+    automatic = None
+    if len(sys.argv) == 4 and sys.argv[1:3] == ['install', '--https']:
+        action, automatic = 'install', sys.argv[3]
+    elif len(sys.argv) == 3 and sys.argv[1] == 'https':
+        action, automatic = 'https', sys.argv[2]
+    actions = ('install', 'https', 'menu', 'info', 'status', 'logs', 'start', 'restart', 'stop', 'update', 'backup',
                'configure', 'users', 'setup', 'doctor', 'dns', 'build', 'access', 'restore', 'proxy', 'proxy-check', 'cert-status', 'cert-sync', 'cert-watch',
                'cert-check', 'notify', 'notify-test', 'domain', 'port', 'certificate', 'restore-accounts')
     if action in ('help', '--help', '-h'):
         print('用法  mediadock [' + '|'.join(actions) + ']')
+        print('自动申请并续期  mediadock https media.example.com[:端口]')
         return
     if action not in actions:
         raise SystemExit('未知命令，请运行 mediadock --help。')
@@ -751,6 +770,13 @@ def main():
             # Keep the management entry point available even if later setup fails.
             deployment.existing()
             deployment.shortcut()
+        if action == 'https' and automatic is None:
+            automatic = ask('填写自己的公网域名，可带网页端口，输入 0 取消')
+            if automatic == '0':
+                return
+        if automatic is not None:
+            deployment.apply_configuration(install=True, automatic=automatic)
+            return
         legacy = deployment.settings.exists() and 'MEDIADOCK_MODE=' not in deployment.settings.read_text()
         if action in ('configure', 'restore') or (action == 'install' and (not deployment.settings.exists() or legacy)):
             deployment.apply_configuration(restore=action == 'restore', install=action == 'install')

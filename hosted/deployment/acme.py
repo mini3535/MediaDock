@@ -9,7 +9,8 @@ import shutil
 import socket
 import sys
 
-from .config import DeployError, ask, host, selection
+from . import webroot
+from .config import Cancelled, DeployError, ask, host, selection
 
 PROVIDERS = {
     '1': ('cloudflare', (('CF_API_TOKEN', 'Cloudflare API Token，需指定域的 Zone Read 和 DNS Edit 权限'),)),
@@ -33,10 +34,12 @@ def secret(prompt):
     if not sys.stdin.isatty():
         raise DeployError('DNS 密钥必须在交互终端隐藏输入，请通过 SSH 登录服务器后运行向导。请勿把密钥发到聊天中。')
     while True:
-        value = getpass.getpass(prompt + '  ').strip()
-        if value and len(value) <= 4096 and not any(ord(char) < 33 or ord(char) == 127 for char in value):
+        value = getpass.getpass(prompt + '（隐藏输入，无密钥请直接回车或输入 0 返回）  ').strip()
+        if value in ('', '0'):
+            raise Cancelled('已返回验证方式选择，域名和端口已保留。')
+        if len(value) <= 4096 and not any(ord(char) < 33 or ord(char) == 127 for char in value):
             return value
-        print('密钥不能为空、含空白或控制字符，最长 4096 个字符。')
+        print('密钥不能含空白或控制字符，最长 4096 个字符。可直接回车返回。')
 
 
 def dns_hints(hostname):
@@ -48,20 +51,33 @@ def dns_hints(hostname):
         print('当前无法解析该域名。请先完成 DNS 解析，否则证书申请或浏览器访问可能失败。')
 
 
+def has_credentials(hosted, provider):
+    for name, fields in PROVIDERS.values():
+        if provider == name:
+            return all((hosted / 'acme/secrets' / field).is_file() and
+                       (hosted / 'acme/secrets' / field).stat().st_size for field, _ in fields)
+    return False
+
+
 def choose_provider(hosted, previous=None, replace=False):
     print('域名解析服务商  1 Cloudflare  2 阿里云 DNS  3 腾讯云 DNSPod  4 华为云 DNS')
     default = next((k for k, (name, _) in PROVIDERS.items() if name == previous), None)
     provider, fields = PROVIDERS[ask('选择 DNS 服务商，输入 0 返回', default, lambda v: selection(v, PROVIDERS))]
-    if not replace and previous == provider and all((hosted / 'acme/secrets' / name).is_file() for name, _ in fields):
+    if not replace and previous == provider and has_credentials(hosted, provider):
         print('沿用已保存的 DNS 授权。更换授权可使用 mediadock certificate。')
         return provider, None
     print('请使用仅授权所需域名和 DNS 记录管理权限的密钥，密钥只写入服务器私有文件。')
     return provider, {name: secret(prompt) for name, prompt in fields}
 
 
-def save_automatic(hosted, values, credentials=None):
+def save_automatic(hosted, values, credentials=None, *, root=None):
     number = int(values['MEDIADOCK_TLS_PORT'])
     method = values['MEDIADOCK_ACME_METHOD']
+    service = {'ports': [f'0.0.0.0:{number}:8443']}
+    if method in ('http', 'both'):
+        service['ports'].append('0.0.0.0:80:8080')
+    if method == 'webroot':
+        service['volumes'] = [webroot.mount(root)]
     directory = Path(hosted) / 'acme'
     directory.mkdir(mode=0o700, exist_ok=True)
     directory.chmod(0o700)
@@ -76,11 +92,8 @@ def save_automatic(hosted, values, credentials=None):
         target.chmod(0o600)
     (directory / 'Caddyfile').write_text(caddyfile(values))
     (directory / 'Caddyfile').chmod(0o600)
-    bindings = [f'0.0.0.0:{number}:8443']
-    if method == 'http':
-        bindings.append('0.0.0.0:80:8080')
-    (Path(hosted) / 'compose.auto.yaml').write_text(json.dumps({'services': {'autohttps': {'ports': bindings}}}, indent=2) + '\n')
-    print('证书将由 Caddy 申请并持续自动续期。申请期间请保持验证端口或 DNS API 权限可用。')
+    (Path(hosted) / 'compose.auto.yaml').write_text(json.dumps({'services': {'autohttps': service}}, indent=2) + '\n')
+    print('MediaDock 将自动申请并续期证书。请保持域名解析和验证方式长期可用。')
 
 
 def caddyfile(values):
@@ -89,9 +102,11 @@ def caddyfile(values):
     lines = ['{', '  admin off', '  persist_config off', '  auto_https disable_redirects',
              '  http_port 8080', '  https_port 8443', '  servers {', '    protocols h1 h2', '  }', '}',
              f'https://{hostname}:8443 {{', '  tls {', '    issuer acme {']
-    if method != 'http':
+    if method == 'webroot':
+        lines.insert(1, f'  storage mediadock_webroot {hostname} {webroot.MOUNT}')
+    if method not in ('http', 'both', 'webroot'):
         lines.append('      disable_http_challenge')
-    if method != 'tls':
+    if method not in ('tls', 'both'):
         lines.append('      disable_tlsalpn_challenge')
     if method == 'dns':
         if provider == 'cloudflare':

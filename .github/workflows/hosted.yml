@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_VERSION: v0.5.1
+  IMAGE_VERSION: v0.6.0
 
 jobs:
   compose:
@@ -42,6 +42,7 @@ jobs:
           sh -n manage.sh
           sh -n caddy/entrypoint.sh
           python3 -m unittest discover -s tests -p 'test_access.py' -v
+          python3 -m unittest discover -s tests -p 'test_automatic.py' -v
           python3 -m unittest discover -s tests -p 'test_install.py' -v
           python3 -m unittest discover -s tests -p 'test_fetch.py' -v
           python3 -m unittest discover -s tests -p 'test_manage.py' -v

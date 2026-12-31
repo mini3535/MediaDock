@@ -3,10 +3,12 @@
 set -eu
 case "${1:-}" in
     -h|--help)
-        printf '%s\n' '用法  sh mediadock-install.sh [安装目录]' '不指定目录时自动识别已有安装。首次安装可交互选择任意目录，建议值为 ~/mediadock。' '更新和重试可在任意目录重新运行本脚本，无需先 cd。'
+        printf '%s\n' '用法  sh mediadock-install.sh [安装目录]' '自动 HTTPS  sh mediadock-install.sh --https [域名[:端口]] [安装目录]' '例如  sh mediadock-install.sh --https media.example.com:18443' '快捷模式首次安装默认在 ~/mediadock，已有项目会复用原位置。' '不指定目录时自动识别已有安装。首次安装可交互选择任意目录，建议值为 ~/mediadock。' '更新和重试可在任意目录重新运行本脚本，无需先 cd。'
         exit 0 ;;
+    --https)
+        [ "$#" -le 3 ] || { printf '%s\n' '用法  sh mediadock-install.sh --https [域名[:端口]] [安装目录]' >&2; exit 1; } ;;
+    *) [ "$#" -le 1 ] || { printf '%s\n' '只需提供一个安装目录。' >&2; exit 1; } ;;
 esac
-[ "$#" -le 1 ] || { printf '%s\n' '只需提供一个安装目录。' >&2; exit 1; }
 [ "$(uname -s)" = Linux ] || { printf '%s\n' '快速部署请在 Linux 服务器上运行。' >&2; exit 1; }
 case "$(uname -m)" in
     x86_64|aarch64|arm64) ;;
@@ -26,6 +28,7 @@ if sys.version_info < (3, 10):
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -43,6 +46,36 @@ record = state_home / 'mediadock/install.json'
 
 def fail(message):
     raise SystemExit('\n' + message)
+
+
+def quick_site():
+    if len(sys.argv) == 2 and not sys.stdin.isatty():
+        fail('请提供公网域名，例如 sh mediadock-install.sh --https media.example.com。')
+    while True:
+        try:
+            value = sys.argv[2] if len(sys.argv) > 2 else input('请输入自己的公网域名，可带网页端口，输入 0 取消  ')
+        except (KeyboardInterrupt, EOFError):
+            fail('已取消，原有配置和账号保持不变。')
+        value = value.strip().lower()
+        if value == '0':
+            fail('已取消，原有配置和账号保持不变。')
+        hostname, colon, number = value.partition(':')
+        if (len(hostname) <= 253 and '.' in hostname and not hostname.endswith(('.localhost', '.local'))
+                and not re.fullmatch(r'[0-9.]+', hostname)
+                and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in hostname.split('.'))
+                and (not colon or (re.fullmatch('[1-9][0-9]{0,4}', number) and int(number) <= 65535 and number != '80'))):
+            return value
+        message = '请填写自己的公网域名，可加 HTTPS 端口，例如 media.example.com:18443。不要填写 IP、协议或路径。'
+        if len(sys.argv) > 2:
+            fail(message)
+        print(message)
+
+
+quick = sys.argv[1:2] == ['--https']
+site = quick_site() if quick else None
+if quick:
+    del sys.argv[1:3]
+    print(f'自动 HTTPS  {site}。优先免密钥验证，必要时尝试已有网站的临时验证目录。', flush=True)
 
 
 def run(*args, check=True):
@@ -120,6 +153,8 @@ def choose_directory():
     if len(candidates) == 1:
         print(f'识别到已有项目目录  {candidates[0]}', flush=True)
         return candidates[0]
+    if quick and not candidates:
+        return path(Path.home() / 'mediadock')
     if candidates:
         print('检测到多个项目目录，请指定需要维护的原目录。', flush=True)
         for candidate in candidates:
@@ -157,7 +192,8 @@ try:
     destination = choose_directory()
     print(f'本次安装或维护目录  {destination}', flush=True)
     print('此目录可自选，后续更新会继续使用已有安装位置。', flush=True)
-    print(f'重试本次安装  sh mediadock-install.sh {shlex.quote(str(destination))}', flush=True)
+    retry = f'--https {site} ' if quick else ''
+    print(f'重试本次安装  sh mediadock-install.sh {retry}{shlex.quote(str(destination))}', flush=True)
     if (destination / '.git').exists():
         if not is_repository(destination):
             fail('此目录未包含有效的 MediaDock 仓库，请核查原安装位置。')
@@ -178,7 +214,7 @@ try:
     save_location(destination)
     manager = destination / 'hosted/manage.sh'
     print(f'完整管理命令  sh {shlex.quote(str(manager))}', flush=True)
-    os.execv('/bin/sh', ['sh', str(manager), 'install'])
+    os.execv('/bin/sh', ['sh', str(manager), 'install', *(['--https', site] if quick else [])])
 except KeyboardInterrupt:
     fail('操作已取消，已有配置和账号卷会保留。')
 except (OSError, ValueError, TypeError) as error:

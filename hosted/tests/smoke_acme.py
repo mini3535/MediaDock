@@ -11,7 +11,8 @@ import tempfile
 import time
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler
 
-from deployment.acme import caddyfile
+from deployment.acme import caddyfile, save_automatic
+from deployment.webroot import SUFFIX
 from deployment.config import save_settings
 from deployment.snapshots import Snapshot
 
@@ -37,11 +38,12 @@ def test_automatic_https(deployment, manage, member_password):
         configuration = {'pebble': {'listenAddress': '0.0.0.0:14000', 'managementListenAddress': '0.0.0.0:15000',
                          'certificate': '/fixture/server.pem', 'privateKey': '/fixture/key.pem',
                          'httpPort': 8080, 'tlsPort': 8443, 'externalAccountBindingRequired': False,
-                         'profiles': {'default': {'description': 'Isolated MediaDock smoke test', 'validityPeriod': 7776000}}}}
+                         'profiles': {'default': {'description': 'Isolated MediaDock smoke test', 'validityPeriod': 7776000},
+                                      'shortlived': {'description': 'Unattended renewal test', 'validityPeriod': 45}}}}
         (directory / 'pebble.json').write_text(json.dumps(configuration))
         subprocess.run(['docker', 'run', '-d', '--name', container, '--network', 'mediadock-hosted_default',
                         '--user', f'{os.getuid()}:{os.getgid()}', '-p', f'127.0.0.1:{management_port}:15000',
-                        '-v', f'{directory}:/fixture:ro', '-e', 'PEBBLE_VA_NOSLEEP=1', '-e', 'PEBBLE_WFE_NONCEREJECT=0',
+                        '-v', f'{directory}:/fixture:ro', '-e', 'PEBBLE_VA_NOSLEEP=1', '-e', 'PEBBLE_WFE_NONCEREJECT=0', '-e', 'PEBBLE_AUTHZREUSE=0',
                         'ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef', '-config', '/fixture/pebble.json'],
                        check=True, stdout=subprocess.DEVNULL)
         client = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(cafile=str(certificate))))
@@ -69,7 +71,7 @@ def test_automatic_https(deployment, manage, member_password):
         tls_settings = settings | {'MEDIADOCK_ACME_METHOD': 'tls', 'MEDIADOCK_TLS_PORT': '443',
                                    'MEDIADOCK_ORIGIN': 'https://' + tls_host}
         second_site = caddyfile(tls_settings).split('\n}\n', 1)[1]
-        text = (caddyfile(settings) + second_site).replace('issuer acme {', 'issuer acme {\n      dir https://mediadock-pebble.test:14000/dir\n      trusted_roots /etc/mediadock/pebble-server.pem')
+        text = (caddyfile(settings) + second_site).replace('issuer acme {', 'issuer acme {\n      profile default\n      dir https://mediadock-pebble.test:14000/dir\n      trusted_roots /etc/mediadock/pebble-server.pem')
         assert text.count('dir https://mediadock-pebble.test:14000/dir') == 2
         (acme / 'Caddyfile').write_text(text)
         # Pebble validates HTTP on Docker port 8080 with real DNS and HTTP requests.
@@ -141,6 +143,7 @@ def test_automatic_https(deployment, manage, member_password):
         inspect = json.loads(subprocess.check_output(['docker', 'inspect', deployment.compose('ps', '-q', 'autohttps', capture=True).stdout.strip()], text=True))[0]
         assert fake not in json.dumps(inspect['Config']['Env'])
         assert fake not in deployment.compose('logs', '--no-color', 'autohttps', capture=True).stdout
+        existing_website(deployment, directory, settings, tls_context)
     except Exception:
         subprocess.run(['docker', 'logs', '--tail', '60', container], check=False)
         raise
@@ -158,3 +161,53 @@ def test_automatic_https(deployment, manage, member_password):
             snapshot.discard()
             subprocess.run(['docker', 'rm', '-f', container], check=False, stdout=subprocess.DEVNULL)
             temporary.cleanup()
+
+
+def existing_website(deployment, directory, settings, tls_context):
+    """Only the separate web server can answer Pebble's HTTP requests for this name."""
+    print('Testing real HTTP-01 issuance and renewal through an independent existing website.', flush=True)
+    hosted = deployment.hosted
+    website = 'existing.mediadock.example.test'
+    root = directory / 'original website'
+    public = root / SUFFIX
+    public.mkdir(parents=True)
+    (root / 'index.html').write_text('original site')
+    (public / 'original').write_text('keep')
+    image = json.loads(deployment.compose('config', '--format', 'json', capture=True).stdout)['services']['mediadock']['image']
+    subprocess.run(['docker', 'run', '-d', '--name', website, '--network', 'mediadock-hosted_default',
+                    '--user', f'{os.getuid()}:{os.getgid()}', '--read-only', '--cap-drop', 'ALL',
+                    '-v', f'{root}:/site:ro', '--entrypoint', 'python', image, '-m', 'http.server', '8080', '--directory', '/site'],
+                   check=True, stdout=subprocess.DEVNULL)
+    try:
+        values = settings | {'MEDIADOCK_ORIGIN': f'https://{website}:18443', 'MEDIADOCK_ACME_METHOD': 'webroot'}
+        save_automatic(hosted, values, root=root)
+        save_settings(hosted / '.env', values)
+        deployment.load()
+        config = hosted / 'acme/Caddyfile'
+        text = config.read_text().replace('  admin off', '  admin off\n  renew_interval 3s')
+        config.write_text(text.replace('issuer acme {', 'issuer acme {\n      profile shortlived\n      dir https://mediadock-pebble.test:14000/dir\n      trusted_roots /etc/mediadock/pebble-server.pem'))
+        assert not list((hosted / 'acme/secrets').iterdir())
+        deployment.validate_configuration()
+        deployment.launch()
+        def current():
+            with socket.create_connection(('127.0.0.1', 18443), timeout=5) as raw:
+                with tls_context.wrap_socket(raw, server_hostname=website) as secure:
+                    return secure.getpeercert(binary_form=True)
+        first = current()
+        for _ in range(70):
+            time.sleep(1)
+            if current() != first:
+                break
+        else:
+            raise AssertionError('No automatic renewal through the independent site.')
+        deployment.verify_local()
+        logs = subprocess.check_output(['docker', 'logs', website], stderr=subprocess.STDOUT, text=True)
+        paths = {line.split('GET ', 1)[1].split(' ', 1)[0] for line in logs.splitlines()
+                 if 'GET /.well-known/acme-challenge/' in line and ' 200 ' in line}
+        assert len(paths) >= 2, 'Expected two distinct challenges on the existing site.'
+        assert (root / 'index.html').read_text() == 'original site'
+        assert (public / 'original').read_text() == 'keep'
+        assert sorted(p.name for p in public.iterdir()) == ['original']
+        print('Existing site served two challenges. Trusted certificate renewed, original files preserved.', flush=True)
+    finally:
+        subprocess.run(['docker', 'rm', '-f', website], check=False, stdout=subprocess.DEVNULL)

@@ -33,14 +33,15 @@ class Maintenance(unittest.TestCase):
             return wizard(self.hosted, available, edit)
 
     def test_port_matrix_selects_real_validation_and_reuses_dns_credential(self):
-        for http, tls, method, port in ((True, True, 'http', 443), (True, False, 'http', 18443),
+        for http, tls, method, port in ((True, True, 'both', 443), (True, False, 'http', 18443),
                                          (False, True, 'tls', 443), (False, False, 'dns', 18443)):
             with self.subTest(method=method, port=port), patch('deployment.acme.secret', return_value='fixture-secret') as secret:
                 self.report['ports'] = {80: http, 443: tls}
                 (self.hosted / '.env').unlink(missing_ok=True)
                 args = ['3', '', 'media.example.test', '']
                 if method == 'dns':
-                    args.append('1')
+                    # DNS credentials are now strictly opt-in when both standard ports are busy.
+                    args[-1:] = ['v', '3', '', '1']
                 config = self.wizard(*args)
                 self.assertEqual(config['MEDIADOCK_ACME_METHOD'], method)
                 self.assertEqual(int(config['MEDIADOCK_TLS_PORT']), port)

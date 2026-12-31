@@ -11,6 +11,20 @@
 
 通过 SSH 登录 Linux 服务器。需要 amd64 或 arm64、Docker Engine 28+、Compose 2.24+、Python 3.10+、Git 和 curl。自备证书需要 OpenSSL。
 
+### 有域名，直接自动申请 HTTPS 证书
+
+先把自己的域名解析到服务器公网 IP。在 SSH 终端运行下面的命令，按提示输入域名，例如 `media.example.com`。想用指定端口可填写 `media.example.com:19443`。
+
+~~~bash
+curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh --https
+~~~
+
+MediaDock 自动检测端口、申请证书并持续续期。**通常无需 Cloudflare 账号或 DNS 密钥。** 如果 80、443 已被占用，会尝试借用已有网站的验证目录，网页改用 18443 等空闲端口。证书机构仍需能从公网访问验证入口。没有可用入口时会保留域名和端口，列出可选办法。
+
+首次快捷安装默认使用 `~/mediadock`。已有安装会识别原位置并保留账号，更新会短暂停服，临时下载会清理。可把域名和自选目录一并写进命令，例如 `sh mediadock-install.sh --https media.example.com /opt/apps/my-media`。安装成功后放行网页端口，在浏览器打开终端显示的完整网址。详见[自动证书说明](hosted/README.md#选项-3-独立-https自动申请及续期)。
+
+### 只有 IP、已有网站或想自己选设置
+
 ~~~bash
 curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/install.sh -o mediadock-install.sh && sh mediadock-install.sh
 ~~~
@@ -27,9 +41,9 @@ curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/inst
 | **2 我已经有宝塔、Nginx 或 Caddy** | 填最终网址，按提示在已有网站面板新增转发规则，复用 443 | `https://media.example.com` |
 | **3 我有域名，想独立运行 HTTPS** | 自动申请并续期，或导入覆盖域名或 IP 的现成证书 | `https://media.example.com:18443` |
 
-**80、443 都被占用**，可用第 2 项接入现有网站，或选第 3 项，用 DNS 验证加空闲端口。支持 Cloudflare、阿里云、腾讯云 DNSPod 和华为云。没有 DNS 授权时也能用已有证书。向导不会关停其他网站。
+**旧版卡在 Cloudflare API Token 输入框**，按 `Ctrl+C` 退出，重新运行上方带 `--https` 的下载命令。新版只有主动选择 DNS 验证才会要求新密钥，直接回车或输入 `0` 可以返回。已有网站无法代为验证时，可选第 2 项接入原网站，或在第 3 项导入证书。
 
-核对地址时按 `P` 换网页端口，按 `A` 设置内部端口，自动 HTTPS 按 `V` 换验证方式。安装完成后打开终端显示的地址。外部使用还要放行所选 TCP 端口，用手机流量验证。只有本机模式时，请按提示用 SSH 转发。
+核对地址时按 `P` 换网页端口，按 `A` 设置内部端口，自动 HTTPS 按 `D` 修正域名、按 `V` 换验证方式。安装完成后打开终端显示的地址。外部使用还要放行所选 TCP 端口，用手机流量验证。只有本机模式时，请按提示用 SSH 转发。
 
 ### 第一次给朋友开通
 
@@ -44,6 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/inst
 
 | 需要处理的事 | 在服务器执行 |
 | --- | --- |
+| 已安装新版，直接自动申请或切换到 HTTPS | `mediadock https media.example.com` |
 | 查看网址、访问设置和证书管理菜单 | `mediadock access` |
 | 只改网页端口、域名或证书 | `mediadock port`、`mediadock domain`、`mediadock certificate` |
 | 恢复上次访问设置，保留账号 | `mediadock restore` |
