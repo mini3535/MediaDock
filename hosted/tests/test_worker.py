@@ -47,7 +47,10 @@ class WorkerTests(unittest.TestCase):
             with self.subTest(platform=platform), single_video(YoutubeDL)({
                 'allowed_extractors': extractors, 'logger': Quiet(),
             }) as downloader:
-                self.assertTrue(downloader._ies)
+                if platform == '快手':
+                    self.assertFalse(downloader._ies)  # Uses only its public page adapter.
+                else:
+                    self.assertTrue(downloader._ies)
                 self.assertEqual(set(downloader._request_director.handlers), {'Urllib'})
                 with self.assertRaises(ValueError):
                     downloader.get_info_extractor('Generic')

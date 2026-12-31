@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 has_credentials=0
-for name in CF_API_TOKEN ALIYUN_ACCESS_KEY_ID ALIYUN_ACCESS_KEY_SECRET TENCENTCLOUD_SECRET_ID TENCENTCLOUD_SECRET_KEY; do
+for name in CF_API_TOKEN ALIYUN_ACCESS_KEY_ID ALIYUN_ACCESS_KEY_SECRET TENCENTCLOUD_SECRET_ID TENCENTCLOUD_SECRET_KEY HUAWEICLOUD_ACCESS_KEY_ID HUAWEICLOUD_SECRET_ACCESS_KEY; do
     if [ -f "/etc/mediadock/secrets/$name" ]; then
         value=$(cat "/etc/mediadock/secrets/$name")
         export "$name=$value"

@@ -115,15 +115,15 @@ def test_automatic_https(deployment, manage, member_password):
         persisted = deployment.compose('exec', '-T', 'autohttps', 'sh', '-c', "find /data -name '*.crt' -exec cat '{}' ';'", capture=True).stdout
         assert persisted == saved, 'Restart lost the managed certificate.'
         modules = deployment.compose('exec', '-T', 'autohttps', 'caddy', 'list-modules', capture=True).stdout
-        for provider in ('cloudflare', 'alidns', 'tencentcloud'):
+        for provider in ('cloudflare', 'alidns', 'tencentcloud', 'huaweicloud'):
             assert 'dns.providers.' + provider in modules
         print('Testing offline Caddy configuration validation for all DNS provider modules.', flush=True)
         fake = 'fixture-' + 'A' * 32
-        for name in ('CF_API_TOKEN', 'ALIYUN_ACCESS_KEY_ID', 'ALIYUN_ACCESS_KEY_SECRET', 'TENCENTCLOUD_SECRET_ID', 'TENCENTCLOUD_SECRET_KEY'):
+        for name in ('CF_API_TOKEN', 'ALIYUN_ACCESS_KEY_ID', 'ALIYUN_ACCESS_KEY_SECRET', 'TENCENTCLOUD_SECRET_ID', 'TENCENTCLOUD_SECRET_KEY', 'HUAWEICLOUD_ACCESS_KEY_ID', 'HUAWEICLOUD_SECRET_ACCESS_KEY'):
             target = acme / 'secrets' / name
             target.write_text(fake)
             target.chmod(0o600)
-        for provider in ('cloudflare', 'alidns', 'tencentcloud'):
+        for provider in ('cloudflare', 'alidns', 'tencentcloud', 'huaweicloud'):
             print('Validating provider', provider, flush=True)
             (acme / 'Caddyfile').write_text(caddyfile(settings | {'MEDIADOCK_ACME_METHOD': 'dns', 'MEDIADOCK_ACME_PROVIDER': provider}))
             if provider == 'cloudflare':

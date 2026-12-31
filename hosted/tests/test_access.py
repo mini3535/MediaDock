@@ -58,28 +58,29 @@ class AccessTests(unittest.TestCase):
         self.assertFalse((self.hosted / '.env').exists())
 
     def test_http_defaults_to_loopback_without_public_confirmation(self):
-        settings = self.wizard(['4', '', '', '', ''])
+        settings = self.wizard(['1', '', ''])
         self.assertEqual(settings['MEDIADOCK_BIND'], '127.0.0.1')
         self.assertEqual(settings['MEDIADOCK_ORIGIN'], 'http://127.0.0.1:18115')
         self.assertIn('仅监听本机', self.output.getvalue())
 
     def test_http_public_requires_literal_confirmation_and_retries(self):
-        settings = self.wizard(['4', '203.0.113.10', '0.0.0.0', '', '', 'y', 'HTTP'])
+        settings = self.wizard(['1', '3', '203.0.113.10', '', 'y', 'HTTP'])
         self.assertEqual(settings['MEDIADOCK_BIND'], '0.0.0.0')
         self.assertIn('请选择 HTTP', self.output.getvalue())
 
     def test_http_confirmation_can_cancel_without_saving(self):
         with self.assertRaises(Cancelled):
-            self.wizard(['4', '203.0.113.10', '0.0.0.0', '', '', '0'])
+            self.wizard(['1', '3', '203.0.113.10', '', '0'])
         self.assertFalse((self.hosted / '.env').exists())
 
     def test_http_accepts_explicit_lan_interface(self):
-        settings = self.wizard(['4', '192.168.1.20', '192.168.1.20', '', '', 'HTTP'])
+        with patch('deployment.config.check_port'):
+            settings = self.wizard(['1', '2', '192.168.1.20', '', 'HTTP'])
         self.assertEqual(settings['MEDIADOCK_BIND'], '192.168.1.20')
         self.assertEqual(read_settings(self.hosted / '.env'), settings)
 
     def test_automatic_http_validation_supports_custom_https_port(self):
-        settings = self.wizard(['1', '', '', 'media.example.test', '1', '', '18443'])
+        settings = self.wizard(['3', '', 'media.example.test', 'p', '18443', ''])
         self.assertEqual(settings['MEDIADOCK_ORIGIN'], 'https://media.example.test:18443')
         self.assertEqual(settings['MEDIADOCK_ACME_METHOD'], 'http')
         overlay = json.loads((self.hosted / 'compose.auto.yaml').read_text())
@@ -91,16 +92,16 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(read_settings(self.hosted / '.env'), settings)
 
     def test_automatic_tls_validation_requires_443(self):
-        settings = self.wizard(['1', '', '', 'media.example.test', '2', '18443', '443'])
+        settings = self.wizard(['3', '', 'media.example.test', 'v', '2', 'p', ''])
         self.assertEqual(settings['MEDIADOCK_TLS_PORT'], '443')
         self.assertIn('必须使用公网端口 443', self.output.getvalue())
         self.assertNotIn('80:8080', (self.hosted / 'compose.auto.yaml').read_text())
         self.assertIn('disable_http_challenge', (self.hosted / 'acme/Caddyfile').read_text())
 
-    def test_three_dns_providers_keep_credentials_out_of_config_and_output(self):
-        for provider, expected in (('1', 'cloudflare'), ('2', 'alidns'), ('3', 'tencentcloud')):
+    def test_all_dns_providers_keep_credentials_out_of_config_and_output(self):
+        for provider, expected in (('1', 'cloudflare'), ('2', 'alidns'), ('3', 'tencentcloud'), ('4', 'huaweicloud')):
             with self.subTest(provider=provider), patch('deployment.acme.secret', return_value='private-test-api-credential'):
-                settings = self.wizard(['1', '', '', 'media.example.test', '3', '18443', provider])
+                settings = self.wizard(['3', '', 'media.example.test', 'v', '3', 'p', '18443', '', provider])
                 self.assertEqual(settings['MEDIADOCK_ACME_PROVIDER'], expected)
                 self.assertNotIn('80:8080', (self.hosted / 'compose.auto.yaml').read_text())
                 for name in ('.env', 'compose.auto.yaml', 'acme/Caddyfile'):
@@ -113,7 +114,7 @@ class AccessTests(unittest.TestCase):
 
     def test_dns_credentials_require_a_real_terminal(self):
         with patch('sys.stdin.isatty', return_value=False), self.assertRaisesRegex(DeployError, '隐藏输入'):
-            self.wizard(['1', '', '', 'media.example.test', '3', '18443', '1'])
+            self.wizard(['3', '', 'media.example.test', 'v', '3', 'p', '18443', '', '1'])
         self.assertFalse((self.hosted / '.env').exists())
 
     def test_certificate_domain_expiry_and_key_pair_checks(self):
@@ -132,7 +133,7 @@ class AccessTests(unittest.TestCase):
             inspect_certificate(self.certificate)
 
     def test_manual_certificate_is_checked_before_configuration_saved(self):
-        settings = self.wizard(['3', '127.0.0.1', '', '', '', str(self.certificate), str(self.key)])
+        settings = self.wizard(['3', '2', '127.0.0.1', '', str(self.certificate), str(self.key)])
         self.assertEqual(settings['MEDIADOCK_MODE'], 'tls')
         sources = json.loads((self.hosted / 'tls/sources.json').read_text())
         self.assertEqual(sources['certificate'], str(self.certificate))
@@ -162,8 +163,8 @@ class AccessTests(unittest.TestCase):
 
     def test_environment_recommends_existing_proxy_without_mutations(self):
         self.assertEqual(show(REPORT | {'active': ['nginx']}), '2')
-        self.assertEqual(show(REPORT), '1')
-        self.assertEqual(show(REPORT | {'ports': {80: False, 443: False}}), '1')
+        self.assertEqual(show(REPORT), '3')
+        self.assertEqual(show(REPORT | {'ports': {80: False, 443: False}}), '3')
         self.assertIn('DNS 验证', self.output.getvalue())
 
     def test_detection_excludes_own_https_and_includes_external_containers(self):
@@ -193,7 +194,7 @@ class AccessTests(unittest.TestCase):
         self.assertFalse(list((self.hosted / 'state/configuration').glob('transaction-*')))
 
     def test_sync_skips_stopped_services_and_reloads_only_tls_when_running(self):
-        self.wizard(['3', '127.0.0.1', '', '', '', str(self.certificate), str(self.key)])
+        self.wizard(['3', '2', '127.0.0.1', '', str(self.certificate), str(self.key)])
         deployment = Deployment(self.hosted)
         deployment.load()
         target = self.hosted / 'tls/cert.pem'
@@ -204,12 +205,12 @@ class AccessTests(unittest.TestCase):
         with patch.object(deployment, 'compose', return_value=subprocess.CompletedProcess([], 0, stdout='tls\n')) as compose, \
                 patch.object(deployment, 'wait_for_page') as verify:
             deployment.sync_certificate()
-            self.assertEqual(compose.call_args.args, ('up', '-d', '--no-deps', '--no-build', '--force-recreate', 'tls'))
+            self.assertEqual(compose.call_args.args, ('exec', '-T', 'tls', 'caddy', 'reload', '--force', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile'))
             verify.assert_called_once_with()
         self.assertEqual(target.read_bytes(), self.certificate.read_bytes())
 
     def test_sync_rechecks_restored_certificate_if_new_listener_fails(self):
-        self.wizard(['3', '127.0.0.1', '', '', '', str(self.certificate), str(self.key)])
+        self.wizard(['3', '2', '127.0.0.1', '', str(self.certificate), str(self.key)])
         deployment = Deployment(self.hosted)
         deployment.load()
         target = self.hosted / 'tls/cert.pem'
@@ -287,7 +288,7 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(read_settings(deployment.settings), values())
 
     def test_unchanged_certificate_does_not_restart_service(self):
-        self.wizard(['3', '127.0.0.1', '', '', '', str(self.certificate), str(self.key)])
+        self.wizard(['3', '2', '127.0.0.1', '', str(self.certificate), str(self.key)])
         deployment = Deployment(self.hosted)
         deployment.load()
         with patch.object(deployment, 'compose') as compose:
@@ -302,7 +303,7 @@ class AccessTests(unittest.TestCase):
         self.assertIn('%%', service)
         self.assertIn('$$name', service)
         self.assertIn('ExecStart=/bin/sh "', service)
-        self.assertIn(' cert-sync', service)
+        self.assertIn(' cert-check', service)
         self.assertIn('OnUnitActiveSec=1h', result['mediadock-cert-sync.timer'])
 
     def test_configuration_operations_are_serialized(self):

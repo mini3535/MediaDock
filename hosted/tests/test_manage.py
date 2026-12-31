@@ -86,14 +86,14 @@ class DeploymentTests(unittest.TestCase):
         def available(bind, number, service):
             if number == 18115:
                 raise DeployError('端口已被占用')
-        with patch('builtins.input', side_effect=['4', '203.0.113.10', '0.0.0.0', '18115', '19115', '9090', 'HTTP']):
+        with patch('builtins.input', side_effect=['1', '3', '203.0.113.10', 'p', '18115', '19115', 'a', '9090', '', 'HTTP']):
             config = wizard(self.hosted, available)
         self.assertEqual(config['MEDIADOCK_ORIGIN'], 'http://203.0.113.10:19115')
         self.assertEqual(config['MEDIADOCK_BIND'], '0.0.0.0')
         self.assertEqual(config['MEDIADOCK_ADMIN_PORT'], '9090')
 
     def test_proxy_supports_custom_https_port(self):
-        with patch('builtins.input', side_effect=['2', 'https://media.example.com:19443', '19115', '9090']):
+        with patch('builtins.input', side_effect=['2', 'https://media.example.com:19443', 'a', '19115', '9090', '']):
             config = wizard(self.hosted, lambda *args: None)
         self.assertEqual(config['MEDIADOCK_ORIGIN'], 'https://media.example.com:19443')
         self.assertEqual(config['MEDIADOCK_BIND'], '127.0.0.1')

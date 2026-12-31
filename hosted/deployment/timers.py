@@ -15,14 +15,14 @@ def units(hosted):
     quoted = json.dumps(script.replace('%', '%%').replace('$', '$$'), ensure_ascii=False)
     return {
         'mediadock-cert-sync.service': MARKER + f'''[Unit]
-Description=Synchronize renewed MediaDock TLS certificate
+Description=Check MediaDock HTTPS and synchronize renewed certificates
 After=docker.service
 Requires=docker.service
 
 [Service]
 Type=oneshot
 UMask=0077
-ExecStart=/bin/sh {quoted} cert-sync
+ExecStart=/bin/sh {quoted} cert-check
 ''',
         'mediadock-cert-sync.timer': MARKER + '''[Unit]
 Description=Check for renewed MediaDock TLS certificates hourly

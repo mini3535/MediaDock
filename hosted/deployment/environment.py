@@ -55,7 +55,7 @@ def show(report):
         print('建议选择 2，复用已有 HTTPS 反向代理。请确认对应服务确实负责你的域名。')
         return '2'
     if report['ports'][80] or report['ports'][443]:
-        print('有域名时建议选择 1 自动 HTTPS，随后仍需核对域名解析和云安全组。')
+        print('有域名时建议选择 3 独立 HTTPS，随后仍需核对域名解析和云安全组。')
     else:
-        print('80/443 当前不可用。有域名和 DNS API 权限时可选 1 的 DNS 验证，或选 2、3。')
-    return '1'
+        print('80/443 当前不可用。有域名和 DNS API 权限时可选 3 的 DNS 验证，也可选 2 复用已有网站或在 3 中导入证书。')
+    return '3'

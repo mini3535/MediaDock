@@ -10,7 +10,7 @@ onRecordUpdate((e) => {
 routerAdd('POST', '/api/mediadock/password', (e) => {
   const body = new DynamicModel({ current: '', next: '' });
   e.bindBody(body);
-  if (body.next.length < 12 || body.next.length > 64 ||
+  if (Array.from(body.next).length < 12 || unescape(encodeURIComponent(body.next)).length > 64 || !body.next.trim() ||
       body.current === body.next || body.current.length > 64) {
     throw new BadRequestError('Invalid password');
   }
@@ -21,6 +21,7 @@ routerAdd('POST', '/api/mediadock/password', (e) => {
       throw new BadRequestError('Invalid password');
     }
     record.setPassword(body.next);
+    record.set('mustChange', false);
     tx.save(record);
   });
   return e.json(200, { success: true });
@@ -52,3 +53,26 @@ routerAdd('POST', '/api/mediadock/admin/profile', (e) => {
   try { $os.remove(e.app.dataDir() + '/mediadock-initial-admin.json'); } catch (_) {}
   return e.json(200, { success: true });
 }, $apis.requireAuth('_superusers'));
+
+// Record successful jobs only. Recheck membership and limits at the point of delivery.
+routerAdd('POST', '/api/mediadock/complete', (e) => {
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  let status = 'denied';
+  e.app.runInTransaction((tx) => {
+    const member = tx.findRecordById('members', e.auth.id);
+    const expires = member.getString('expiresOn');
+    if (member.tokenKey() !== e.auth.tokenKey() || !member.getBool('enabled') ||
+        member.getBool('mustChange') || (expires && expires < today)) return;
+    const limit = member.getInt('dailyLimit');
+    const used = member.getString('usageDay') === today ? member.getInt('usedToday') : 0;
+    if (limit && used >= limit) {
+      status = 'quota';
+      return;
+    }
+    member.set('usageDay', today);
+    member.set('usedToday', used + 1);
+    tx.save(member);
+    status = 'ok';
+  });
+  return e.json(200, { status });
+}, $apis.requireAuth('members'));

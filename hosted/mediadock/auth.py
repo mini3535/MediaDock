@@ -1,6 +1,7 @@
 """PocketBase account access and bounded, opaque browser sessions."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import hashlib
 import re
 import secrets
@@ -20,6 +21,25 @@ SESSION_TTL = 8 * 3600
 
 class AuthUnavailable(Exception):
     pass
+
+
+def limits(record):
+    today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+    day = record.get('expiresOn', '')
+    return {'setup_required': bool(record.get('mustChange')), 'expires_on': day,
+            'expired': bool(day and day < today), 'daily_limit': int(record.get('dailyLimit') or 0),
+            'used_today': int(record.get('usedToday') or 0) if record.get('usageDay') == today else 0}
+
+
+def member_info(identity):
+    info = {'name': identity[1]}
+    if len(identity) > 2:
+        policy = identity[2]
+        if policy['setup_required']:
+            info['setup_required'] = True
+        if policy['expires_on'] or policy['daily_limit']:
+            info.update({key: policy[key] for key in ('expires_on', 'daily_limit', 'used_today')})
+    return info
 
 
 class PocketBase:
@@ -57,7 +77,7 @@ class PocketBase:
         if (record.get('enabled') is not True or not isinstance(user_id, str) or not RECORD.fullmatch(user_id)
                 or not isinstance(username, str) or not USERNAME.fullmatch(username)):
             return None
-        return user_id, username
+        return user_id, username, limits(record)
 
     async def login(self, username, password):
         response = await self.post('/api/collections/members/auth-with-password',
@@ -69,6 +89,10 @@ class PocketBase:
 
     async def member(self, token):
         return self.identity(await self.post('/api/collections/members/auth-refresh', token=token))
+
+    async def complete(self, token):
+        result = await self.post('/api/mediadock/complete', token=token, payload={})
+        return result.get('status', 'denied') if isinstance(result, dict) else 'denied'
 
     async def change_password(self, token, current, new):
         result = await self.post('/api/mediadock/password', token=token,

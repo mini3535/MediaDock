@@ -16,7 +16,7 @@ x-service: &service
 services:
   pocketbase:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-pocketbase:${MEDIADOCK_IMAGE_TAG:-v0.4.0}
+    image: ghcr.io/mini3535/mediadock-pocketbase:${MEDIADOCK_IMAGE_TAG:-v0.5.0}
     ports:
       - '127.0.0.1:${MEDIADOCK_ADMIN_PORT:-8090}:8090'
     volumes:
@@ -30,7 +30,7 @@ services:
 
   mediadock:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.4.0}
+    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.5.0}
     depends_on:
       pocketbase:
         condition: service_healthy
@@ -43,6 +43,7 @@ services:
       - '${MEDIADOCK_BIND:-127.0.0.1}:${MEDIADOCK_HTTP_PORT:-18115}:18115'
     volumes:
       - cache:/data
+      - ./state/dashboard:/run/mediadock:ro
     stop_grace_period: 25s
     healthcheck:
       test: ['CMD', 'python', '-c', "import os; from urllib.parse import urlsplit; from urllib.request import Request, urlopen; urlopen(Request('http://127.0.0.1:18115/', headers={'Host': urlsplit(os.environ['MEDIADOCK_ORIGIN']).netloc}), timeout=2).close()"]
@@ -62,9 +63,8 @@ services:
     ports:
       - '0.0.0.0:${MEDIADOCK_TLS_PORT:-18443}:8443'
     volumes:
-      - ./tls/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./tls/cert.pem:/certs/cert.pem:ro
-      - ./tls/key.pem:/certs/key.pem:ro
+      - ./caddy/manual.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/certs:ro
     tmpfs:
       - /tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777
       - /config:rw,nosuid,nodev,noexec,size=8m,mode=1777
@@ -72,7 +72,7 @@ services:
 
   autohttps:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.4.0}-caddy
+    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.5.0}-caddy
     user: '${MEDIADOCK_TLS_UID:-0}:${MEDIADOCK_TLS_GID:-0}'
     profiles: [auto]
     depends_on:

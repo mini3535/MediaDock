@@ -16,3 +16,5 @@ mediadock/**/__pycache__/
 !caddy/entrypoint.sh
 **/._*
 **/*.pyc
+!deployment/
+!deployment/database.py

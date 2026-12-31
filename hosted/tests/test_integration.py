@@ -29,15 +29,26 @@ FIXTURE = """
 import json
 from pathlib import Path
 import sys
+if sys.argv[3] == 'True':
+    Path('result.json').write_text(json.dumps({'title': '海边的傍晚', 'author': '小林', 'choices': [
+        {'format': 'mp4', 'height': 720, 'size': 10240000, 'estimated': True, 'merge': False},
+        {'format': 'mp4', 'height': 480, 'size': 5012000, 'estimated': False, 'merge': False},
+    ]}), encoding='utf-8')
+    raise SystemExit(0)
+if sys.argv[1].split('/')[-1] == 'slow':
+    import time
+    Path('progress.json').write_text(json.dumps({'received': 1024000, 'total': 5012000, 'eta': 12}))
+    time.sleep(30)
 if sys.argv[1].split('/')[-1] == 'unavailable':
+    Path('result.json').write_text(json.dumps({'error': 'network'}))
     raise SystemExit(1)
 Path('media.mp4').write_bytes(bytes.fromhex(sys.argv[2]))
 Path('result.json').write_text(json.dumps({'title': '测试文件'}), encoding='utf-8')
 """
 
 
-def fixture(url, quality):
-    return [sys.executable, '-c', FIXTURE, url, FILE.hex()]
+def fixture(url, quality, output='auto', preview=False):
+    return [sys.executable, '-c', FIXTURE, url, FILE.hex(), str(preview)]
 
 
 @unittest.skipUnless(os.getenv('POCKETBASE_BIN'), 'set POCKETBASE_BIN to run integration checks')
@@ -293,7 +304,8 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         members = self.a.get('/api/admin/members').json()['members']
         member = next(item for item in members if item['username'] == 'web-member')
-        self.assertEqual(set(member), {'id', 'username', 'enabled'})
+        self.assertTrue(member['setup_required'])
+        self.assertNotIn('password', member)
         self.assertEqual(self.login(self.b, 'web-member', member_password).status_code, 200)
         self.assertEqual(self.b.get('/api/admin/members').status_code, 403)
         self.assertEqual(self.b.post('/api/admin/profile', json={'email': own_email, 'current': member_password, 'new': reset}).status_code, 403)
@@ -313,3 +325,72 @@ class PocketBaseIntegration(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json(), {'name': email, 'role': 'admin', 'setup_required': False})
         self.assertEqual(self.a.get('/api/admin/members').status_code, 200)
+
+    def test_new_member_password_usage_expiry_and_admin_dashboard(self):
+        admin, member = self.a, self.b
+        self.assertEqual(self.login(admin, *self.legacy_admin).status_code, 200)
+        self.assertIn('free', admin.get('/api/admin/status').json())
+        result = admin.post('/api/admin/members', json={'action': 'create', 'username': 'my-new-member', 'daily_limit': 1})
+        self.assertEqual(result.status_code, 200, result.text)
+        initial = result.json()['initial_password']
+        found = admin.get('/api/admin/members?q=new-member')
+        self.assertNotIn(initial, found.text)
+        self.assertEqual(found.json()['total'], 1)
+        record = found.json()['members'][0]['id']
+        self.assertEqual(self.login(member, 'my-new-member', initial).json()['setup_required'], True)
+        self.assertEqual(member.get('/api/jobs').status_code, 403)
+        self.assertEqual(member.get('/api/admin/status').status_code, 403)
+        new = secrets.token_urlsafe(20)
+        result = member.post('/api/password', json={'current': initial, 'new': new})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.login(member, 'my-new-member', initial).status_code, 401)
+        self.assertEqual(self.login(member, 'my-new-member', new).json()['used_today'], 0)
+        for source, expected in (('unavailable', 'failed'), ('success', 'ready')):
+            result = member.post('/api/jobs', json={'url': 'https://youtu.be/' + source})
+            self.assertEqual(result.status_code, 202, result.text)
+            self.wait_status(member, result.json()['id'], expected)
+        self.assertEqual(member.get('/api/me').json()['used_today'], 1)
+        self.assertEqual(member.post('/api/jobs', json={'url': 'https://youtu.be/another'}).status_code, 429)
+        self.assertEqual(admin.post('/api/admin/members', json={'action': 'limits', 'record': record, 'expires_on': '2001-01-01'}).status_code, 200)
+        self.assertEqual(member.get('/api/jobs').status_code, 401)
+        self.assertEqual(self.login(member, 'my-new-member', new).status_code, 403)
+        self.assertEqual(admin.post('/api/admin/members', json={'action': 'limits', 'record': record}).status_code, 200)
+        self.assertEqual(self.login(member, 'my-new-member', new).status_code, 200)
+        password = admin.post('/api/admin/members', json={'action': 'password', 'record': record}).json()['initial_password']
+        self.assertEqual(member.get('/api/me').status_code, 401)
+        self.assertTrue(self.login(member, 'my-new-member', password).json()['setup_required'])
+
+    def test_share_preview_cancel_retry_and_cross_member_isolation(self):
+        first, second = secrets.token_urlsafe(20), secrets.token_urlsafe(20)
+        self.create_member('sender', first)
+        self.create_member('receiver', second)
+        self.assertEqual(self.login(self.a, 'sender', first).status_code, 200)
+        self.assertEqual(self.login(self.b, 'receiver', second).status_code, 200)
+        text = '快来看看 https://youtu.be/demo 。还有 https://v.kuaishou.com/test/，复制打开'
+        links = self.a.post('/api/links', json={'text': text}).json()['links']
+        self.assertEqual([i['platform'] for i in links], ['YouTube', '快手'])
+        self.assertEqual(self.a.post('/api/jobs', json={'url': text}).status_code, 400)
+        preview = self.a.post('/api/jobs', json={'url': '看看 https://youtu.be/example', 'preview': True}).json()['id']
+        job = self.wait_status(self.a, preview, 'preview')
+        self.assertEqual(job['author'], '小林')
+        self.assertEqual(job['choices'][0]['height'], 720)
+        self.assertNotIn('url', job)
+        self.assertEqual(self.b.post('/api/jobs', json={'source': preview}).status_code, 404)
+        self.assertEqual(self.b.get(f'/api/jobs/{preview}/cover').status_code, 404)
+        job = self.a.post('/api/jobs', json={'source': preview, 'quality': '720', 'output': 'mp4'}).json()
+        self.wait_status(self.a, job['id'], 'ready')
+        slow = self.a.post('/api/jobs', json={'url': 'https://youtu.be/slow'}).json()['id']
+        self.assertEqual(self.b.post(f'/api/jobs/{slow}/cancel', json={}).status_code, 404)
+        for _ in range(30):
+            task = self.a.get('/api/jobs').json()['jobs'][0]
+            if 'eta' in task:
+                break
+            time.sleep(.04)
+        self.assertEqual(task['eta'], 12)
+        self.assertEqual(self.a.post(f'/api/jobs/{slow}/cancel', json={}).status_code, 200)
+        self.wait_status(self.a, slow, 'cancelled')
+        fail = self.a.post('/api/jobs', json={'url': 'https://youtu.be/unavailable'}).json()['id']
+        self.assertIn('连接视频平台失败', self.wait_status(self.a, fail, 'failed')['error'])
+        retry = self.a.post('/api/jobs', json={'source': fail}).json()['id']
+        self.assertNotEqual(retry, fail)
+        self.wait_status(self.a, retry, 'failed')

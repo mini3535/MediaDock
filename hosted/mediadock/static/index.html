@@ -4,14 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>MediaDock · 视频工作台</title>
+  <title>MediaDock · 媒体工作台</title>
   <link rel="stylesheet" href="/assets/app.css">
   <script defer src="/assets/app.js"></script>
 </head>
 <body>
   <header class="site-header">
     <div class="shell masthead">
-      <a class="brand" href="/" aria-label="MediaDock 首页"><span class="brand-icon" aria-hidden="true">↓</span>MediaDock</a>
+      <a class="brand" href="/" aria-label="MediaDock 首页">
+        <svg aria-hidden="true" class="brand-icon" viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="11" fill="currentColor"></rect><path d="M18 8v14m-6-6 6 6 6-6M9 24v1a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-1" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+        MediaDock
+      </a>
       <div id="account" class="account" hidden>
         <span id="name"></span>
         <button id="account-button" type="button" aria-controls="settings" aria-expanded="false">账号设置</button>
@@ -24,34 +27,35 @@
     <button id="retry" type="button" hidden>重试连接</button>
     <noscript><p>使用 MediaDock 需要启用 JavaScript。</p></noscript>
     <section id="login" class="panel login" aria-labelledby="login-title" hidden>
-      <p class="eyebrow">账号登录</p>
       <h1 id="login-title">登录 MediaDock</h1>
-      <p class="muted">管理员使用邮箱登录，成员使用管理员提供的用户名登录。初始管理员账号显示在服务器安装完成的终端中。</p>
+      <p class="muted">成员用用户名登录，管理员用邮箱登录。</p>
+      <p id="insecure" class="warning" hidden>当前使用 HTTP，账号和密码会明文传输。请只在可信网络登录。</p>
       <form id="login-form" method="post">
-        <label for="username">成员用户名 / 管理员邮箱</label>
+        <label for="username">用户名或管理员邮箱</label>
         <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" required>
         <label for="password">密码</label>
         <input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="64" required>
-        <p class="muted help">密码至少 12 个字符，最多 64 字节。</p>
+        <p class="muted help">至少 12 个字符，最多 64 字节。</p>
         <button class="primary" type="submit">登录</button>
         <p id="login-status" class="form-status" role="status"></p>
       </form>
+      <details><summary>还没有账号或忘记密码？</summary><p class="muted help">请联系管理员开通或重置。管理员首次登录时，可在服务器执行 <code>mediadock users</code> 查看安装时生成的账号。</p></details>
     </section>
     <div id="workspace" hidden>
       <section class="hero" aria-labelledby="title">
         <p class="eyebrow" id="workspace-kind">成员工作台</p>
-        <h1 id="title" tabindex="-1">下载公开 MP4 视频</h1>
-        <p class="muted" id="workspace-hint">粘贴视频链接，处理完成后即可下载。</p>
+        <h1 id="title" tabindex="-1">下载公开作品</h1>
+        <p class="muted" id="workspace-hint"></p>
       </section>
       <section id="settings" class="panel settings" aria-labelledby="settings-title" hidden>
         <h2 id="settings-title">账号设置</h2>
-        <p class="muted" id="password-hint">至少 12 个字符，最多 64 字节。保存后此账号需要重新登录。</p>
+        <p class="muted" id="password-hint">至少 12 个字符，最多 64 字节。保存后需重新登录。</p>
         <form id="password-form" method="post">
           <div id="admin-email-field" hidden>
             <label for="admin-email">管理员邮箱</label>
-            <input id="admin-email" type="email" autocomplete="email" maxlength="254">
+            <input id="admin-email" type="email" autocomplete="username" maxlength="254">
           </div>
-          <label for="current-password">当前密码</label>
+          <label for="current-password" id="current-label">当前密码</label>
           <input id="current-password" type="password" autocomplete="current-password" minlength="12" maxlength="64" required>
           <label for="new-password">新密码</label>
           <input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" aria-describedby="password-hint" required>
@@ -61,63 +65,102 @@
           <p id="password-status" class="form-status" role="status"></p>
         </form>
       </section>
-      <section id="admin-members" class="panel" aria-labelledby="members-title" hidden>
-        <h2 id="members-title">成员管理</h2>
-        <p class="muted">创建账号后，将用户名和初始密码私下交给成员。成员登录后可以自行改密码。</p>
-        <form id="member-form" method="post">
-          <label for="member-username">新成员用户名</label>
-          <input id="member-username" autocomplete="off" autocapitalize="none" spellcheck="false" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" minlength="3" maxlength="32" required>
-          <p class="muted help">3–32 位小写英文字母、数字、点、下划线或连字符，以字母或数字开头。</p>
-          <label for="member-password">新成员初始密码</label>
-          <input id="member-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" required aria-describedby="member-password-hint">
-          <p id="member-password-hint" class="muted help">至少 12 个字符，最多 64 字节。</p>
-          <button class="primary" type="submit">创建成员</button>
-          <p id="member-status" class="form-status" role="status"></p>
-        </form>
-        <form id="member-reset-form" class="settings" method="post" hidden>
-          <h3 id="member-reset-title">重置成员密码</h3>
-          <label for="member-new-password">新密码，至少 12 个字符、最多 64 字节</label>
-          <input id="member-new-password" type="password" autocomplete="new-password" minlength="12" maxlength="64" required>
-          <button class="primary" type="submit">保存成员密码</button>
-          <button id="member-reset-cancel" type="button">取消</button>
-          <p id="member-reset-status" class="form-status" role="status"></p>
-        </form>
-        <div class="section-head"><h3>成员列表</h3><button id="members-refresh" type="button">刷新成员</button></div>
-        <p id="members-notice" class="muted" role="status"></p>
-        <ul id="members" class="task-list"></ul>
-        <div class="pagination"><button id="members-prev" type="button">上一页</button><span id="members-page"></span><button id="members-next" type="button">下一页</button></div>
-      </section>
-      <div id="member-tools">
-      <section class="panel" aria-labelledby="submit-title">
-        <h2 id="submit-title">新任务</h2>
-        <form id="job-form" method="post">
-          <div class="fields">
-            <div class="url-field">
-              <label for="url">视频链接</label>
-              <input id="url" type="url" inputmode="url" placeholder="https://…" maxlength="2048" required aria-describedby="platforms">
-            </div>
-            <div>
-              <label for="quality">清晰度</label>
-              <select id="quality">
-                <option value="auto">可用最高</option>
-                <option value="720">最高 720p</option>
-                <option value="480">最高 480p</option>
-              </select>
-            </div>
-            <button class="primary" type="submit">开始处理</button>
+      <div id="admin-tools" hidden>
+        <nav class="tabs" aria-label="管理员工具">
+          <button id="members-tab" type="button" aria-pressed="true">成员管理</button>
+          <button id="service-tab" type="button" aria-pressed="false">服务与备份</button>
+        </nav>
+        <section id="admin-members" class="admin-grid" aria-label="成员管理">
+          <div class="panel">
+            <h2>创建成员</h2>
+            <p class="muted help">自动生成初始密码，首次登录后由成员自己改密。</p>
+            <form id="member-form" method="post">
+              <label for="member-username">成员用户名</label>
+              <input id="member-username" placeholder="例如 xiaolin" autocomplete="off" autocapitalize="none" spellcheck="false" pattern="[a-z0-9][a-z0-9_.\-]{2,31}" minlength="3" maxlength="32" required>
+              <p class="muted help">3–32 位小写字母、数字、点、下划线或连字符，以字母或数字开头。</p>
+              <details><summary>设置有效期和每日额度</summary>
+                <label for="member-expires">有效至（留空表示长期有效）</label><input id="member-expires" type="date">
+                <label for="member-quota">每天可下载次数（0 表示不限）</label><input id="member-quota" type="number" min="0" max="10000" value="0" inputmode="numeric">
+                <p class="muted help">按北京时间计算。只计成功生成的文件，每天零点重置。</p>
+              </details>
+              <button class="primary" type="submit">创建并生成密码</button>
+              <p id="member-status" class="form-status" role="status"></p>
+            </form>
+            <section id="invitation" class="invitation" hidden aria-labelledby="invite-title">
+              <h3 id="invite-title" tabindex="-1">发送给成员</h3>
+              <p id="invite-text"></p>
+              <button id="copy-invite" type="button">复制登录说明</button>
+              <p class="help muted">上面的说明不含密码。初始密码仅在本次显示，请单独私下发送。</p>
+              <div id="secret-area"><label for="invite-password">初始密码</label><input readonly id="invite-password" autocomplete="off" type="password">
+                <div class="actions"><button id="reveal-password" type="button">显示</button><button id="copy-password" type="button">复制密码</button></div>
+              </div>
+              <p id="copy-status" class="form-status" role="status"></p>
+              <button id="dismiss-invite" class="plain" type="button">已保存，关闭</button>
+            </section>
           </div>
-          <p id="platforms" class="muted help">可尝试 YouTube、Bilibili、抖音、TikTok、X 和 Instagram 的公开视频链接。可下载性取决于源站和可用格式。</p>
-          <p id="job-status" class="form-status" role="status"></p>
-        </form>
-      </section>
-      <section class="task-section" aria-labelledby="tasks-title">
-        <div class="section-head">
-          <div><h2 id="tasks-title">我的任务</h2><p class="muted">处理完成后，文件最多保留 30 分钟。</p></div>
-          <button id="refresh" type="button">刷新</button>
-        </div>
-        <p id="jobs-notice" class="muted" role="status"></p>
-        <ul id="jobs" class="task-list" aria-label="下载任务"></ul>
-      </section>
+          <div class="panel">
+            <div class="section-head"><h2 id="members-title">成员列表</h2><button id="members-refresh" type="button">刷新</button></div>
+            <label class="sr-only" for="member-search">搜索用户名</label>
+            <input id="member-search" type="search" placeholder="搜索用户名" autocomplete="off" maxlength="32">
+            <p id="members-notice" class="muted" role="status"></p>
+            <ul id="members" class="task-list"></ul>
+            <div id="pages" class="actions pagination"><button id="members-prev" type="button">上一页</button><span id="members-page"></span><button id="members-next" type="button">下一页</button></div>
+          </div>
+        </section>
+        <dialog id="member-dialog" aria-labelledby="member-edit-title">
+          <form id="member-edit-form" method="post">
+            <h2 id="member-edit-title">更改成员设置</h2><p id="member-edit-hint" class="muted"></p>
+            <div id="edit-limits">
+              <label for="edit-expires">有效至（留空表示长期有效）</label><input id="edit-expires" type="date">
+              <label for="edit-quota">每天可下载次数（0 表示不限）</label><input id="edit-quota" type="number" min="0" max="10000" inputmode="numeric">
+            </div>
+            <div class="actions"><button id="edit-submit" type="submit" class="primary">保存</button><button id="edit-cancel" type="button">取消</button></div>
+            <p id="edit-status" class="form-status" role="status"></p>
+          </form>
+        </dialog>
+        <section id="service" hidden aria-label="服务与备份">
+          <div class="section-head"><h2>运行概况</h2><button id="service-refresh" type="button">刷新状态</button></div>
+          <p id="service-status" class="muted" role="status"></p>
+          <div id="metrics" class="metrics"></div>
+          <div class="service-grid">
+            <div class="panel"><h2>HTTPS 证书</h2><div id="certificate"></div>
+              <details><summary>如何检查和接收提醒？</summary><p class="help muted">在服务器运行 <code>mediadock cert-check</code> 立即检查。执行 <code>mediadock notify</code> 设置接收邮箱并发送测试邮件，再用 <code>mediadock cert-watch</code> 开启每小时检查。</p></details>
+            </div>
+            <div class="panel"><h2>备份与恢复</h2><p class="muted help">在服务器执行以下命令，避免误改数据。</p>
+              <p id="restore-config"></p>
+              <details><summary>备份或恢复成员账号</summary><p class="help muted"><code>mediadock backup</code> 会短暂停服并校验备份。<code>mediadock restore-accounts</code> 先验证副本并备份当前账号，确认后覆盖整个账号库。此操作不更改网址。</p></details>
+              <h3>最近的账号备份</h3><ul id="backups" class="task-list"></ul>
+            </div>
+          </div>
+        </section>
+      </div>
+      <div id="member-tools" hidden>
+        <section class="panel compose" aria-labelledby="submit-title">
+          <form id="job-form" method="post">
+            <div class="section-head"><h2 id="submit-title"><label for="url">作品链接或分享文案</label></h2><button id="clear-link" type="button" class="plain">清空</button></div>
+            <textarea id="url" rows="3" placeholder="粘贴分享内容，自动识别其中的 HTTPS 链接…" maxlength="4096" required aria-describedby="recognized"></textarea>
+            <p id="recognized" class="help muted" role="status"></p>
+            <div id="link-choice" hidden><label for="link-select">识别到多个作品，请选择一个</label><select id="link-select"></select></div>
+            <div class="fields">
+              <div><label for="quality">清晰度</label><select id="quality">
+                <option value="auto">可用最高</option><option value="2160">最高 2160p</option><option value="1440">最高 1440p</option><option value="1080">最高 1080p</option><option value="720">最高 720p</option><option value="480">最高 480p</option><option value="360">最高 360p</option>
+              </select></div>
+              <div><label for="output">文件格式</label><select id="output"><option value="auto">自动选择</option><option value="mp4">MP4 视频</option><option value="webm">WebM 视频</option><option value="zip">ZIP 图集</option></select></div>
+              <button id="preview" type="button">预览信息</button><button class="primary" id="download" type="submit">开始下载</button>
+            </div>
+            <p id="job-status" class="form-status" role="status"></p>
+            <p class="muted help">每个文件最多 128 MiB，图集最多 30 张。每人同时 1 项，全站同时 2 项，超过 4 分钟停止。</p>
+            <details><summary>支持哪些平台和文件？</summary><p id="platforms" class="muted help"></p><p class="muted help">仅处理可公开访问的作品，不支持登录后可见的内容、直播或播放列表。可用清晰度和格式取决于平台。图集可尝试小红书、抖音、TikTok 和快手。</p></details>
+          </form>
+        </section>
+        <section class="task-section" aria-labelledby="tasks-title">
+          <div class="section-head">
+            <div><h2 id="tasks-title">我的任务</h2><p class="muted">保留最近 5 项，完成后最多保存 30 分钟。重启会清理，请及时取回。</p></div>
+            <button id="refresh" type="button">刷新</button>
+          </div>
+          <p id="jobs-notice" class="muted" role="status"></p>
+          <ul id="jobs" class="task-list" aria-label="下载任务"></ul>
+        </section>
       </div>
     </div>
   </main>

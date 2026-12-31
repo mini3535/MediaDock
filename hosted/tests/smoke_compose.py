@@ -95,7 +95,7 @@ def main():
         return result.stdout
 
     print('Testing public IP + HTTP installation.', flush=True)
-    installation = manage('install', f'4\n{address}\n0.0.0.0\n18115\n8090\nHTTP\n')
+    installation = manage('install', f'1\n3\n{address}\n\nHTTP\n')
     if os.environ.get('MEDIADOCK_TEST_PUBLISHED') == '1':
         assert '将尝试使用宿主机网络从源码构建' not in installation
     deployment.load()
@@ -129,8 +129,23 @@ def main():
     result, _ = request(site + '/api/login', {'username': email, 'password': admin_password}, {'Origin': site}, admin_browser)
     assert result == {'name': email, 'role': 'admin', 'setup_required': False}
     assert deployment.compose('exec', '-T', 'pocketbase', 'test', '!', '-e', '/data/mediadock-initial-admin.json', check=False).returncode == 0
-    request(site + '/api/admin/members', {'action': 'create', 'username': 'compose-test', 'password': password},
-            {'Origin': site}, admin_browser)
+    new_member, _ = request(site + '/api/admin/members', {'action': 'create', 'username': 'compose-test'},
+                            {'Origin': site}, admin_browser)
+    member_initial = new_member['initial_password']
+    secrets_used.append(member_initial)
+    assert 'free' in request(site + '/api/admin/status', client=admin_browser)[0]
+
+    def first_login(current, changed):
+        info, _ = request(site + '/api/login', {'username': 'compose-test', 'password': current}, {'Origin': site})
+        assert info['setup_required']
+        try:
+            request(site + '/api/jobs')
+            raise AssertionError('Initial password gave access to downloads.')
+        except HTTPError as error:
+            assert error.code == 403
+        request(site + '/api/password', {'current': current, 'new': changed}, {'Origin': site})
+
+    first_login(member_initial, password)
     assert any(item['username'] == 'compose-test' for item in request(site + '/api/admin/members', client=admin_browser)[0]['members'])
     # A short password must retry in place without requesting the email again.
     assert 'compose-test' in manage('users', f'{email}\nshort\n{admin_password}\n5\n')
@@ -155,14 +170,16 @@ def main():
     changed_password = secrets.token_urlsafe(24)
     secrets_used.append(changed_password)
     manage('users', f'{email}\n{admin_password}\n2\ncompose-test\n{changed_password}\n{changed_password}\n')
-    password = changed_password
+    password = secrets.token_urlsafe(24)
+    secrets_used.append(password)
+    first_login(changed_password, password)
     login(site)
     for service, binding in (('pocketbase', '127.0.0.1'), ('mediadock', '0.0.0.0')):
         container = deployment.compose('ps', '-q', service, capture=True).stdout.strip()
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
         for bindings in details['NetworkSettings']['Ports'].values():
             assert all(item['HostIp'] == binding for item in bindings or [])
-    app_image = 'ghcr.io/mini3535/mediadock-app:v0.4.0'
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.5.0'
     code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')
@@ -177,11 +194,21 @@ def main():
         with sqlite3.connect(database) as connection:
             assert connection.execute('SELECT username FROM members WHERE username = ?', ('compose-test',)).fetchone() == ('compose-test',)
 
+    print('Testing restoration using a verified copy and a mandatory safety backup.', flush=True)
+    request(site + '/api/login', {'username': email, 'password': admin_password}, {'Origin': site}, admin_browser)
+    status = request(site + '/api/admin/status', client=admin_browser)[0]
+    assert status['backups'][0]['name'] == archive.name and status['mode'] == 'http'
+    record = request(site + '/api/admin/members?q=compose', client=admin_browser)[0]['members'][0]['id']
+    request(site + '/api/admin/members', {'action': 'disable', 'record': record}, {'Origin': site}, admin_browser)
+    assert '账号已恢复' in manage('restore-accounts', '1\nRESTORE\n')
+    login(site)
+    assert len(list((HOSTED.parent / 'backups').glob('pocketbase-*.tar.gz'))) >= 2
+
     print('Testing occupied 80/443, changed HTTP port and independent HTTPS.', flush=True)
     with occupied_web_ports(app_image) as fixture:
         assert_web_ports_occupied(app_image)
         # The occupied port must be rejected and the next answer accepted.
-        configuration = manage('configure', f'4\n{address}\n0.0.0.0\n80\n19115\n9090\nHTTP\n')
+        configuration = manage('configure', f'1\n3\n{address}\np\n80\n19115\na\n9090\n\nHTTP\n')
         assert '端口 80 无法绑定' in configuration
         deployment.load()
         site = deployment.values['MEDIADOCK_ORIGIN']
@@ -194,7 +221,7 @@ def main():
                                 '-keyout', str(key), '-out', str(certificate)], check=True, capture_output=True)
 
             renew()
-            manage('configure', f'3\n127.0.0.1\n19115\n9090\n18443\n{certificate}\n{key}\n')
+            manage('configure', f'3\n2\n127.0.0.1\np\n18443\n\n{certificate}\n{key}\n')
             deployment.load()
             tls_site = deployment.values['MEDIADOCK_ORIGIN']
             assert tls_site == 'https://127.0.0.1:18443'
@@ -205,10 +232,19 @@ def main():
             manage('restart')
             login(tls_site, tls_browser, secure=True)
             print('Testing certificate replacement without restarting the application.', flush=True)
+            tls_id = deployment.compose('ps', '-q', 'tls', capture=True).stdout.strip()
             app_id = deployment.compose('ps', '-q', 'mediadock', capture=True).stdout.strip()
+            if os.environ.get('MEDIADOCK_TEST_PUBLISHED') != '1':
+                print('Testing uninterrupted transfer across a real Caddy reload.', flush=True)
+                binary = Path(directory) / 'caddy'
+                subprocess.run(['docker', 'cp', f'{tls_id}:/usr/bin/caddy', str(binary)], check=True)
+                binary.chmod(0o700)
+                subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', str(HOSTED / 'tests'), '-p', 'test_reload.py', '-v'],
+                               env={**os.environ, 'CADDY_BIN': str(binary)}, check=True)
             renew()
             assert '已重新加载' in manage('cert-sync')
             assert '无需重载' in manage('cert-sync')
+            assert tls_id and tls_id == deployment.compose('ps', '-q', 'tls', capture=True).stdout.strip()
             assert app_id and app_id == deployment.compose('ps', '-q', 'mediadock', capture=True).stdout.strip()
             # Trust only the replacement certificate and keep the logged-in browser's cookies.
             context = ssl.create_default_context(cafile=str(certificate))
@@ -218,8 +254,16 @@ def main():
             if fixture:
                 assert subprocess.check_output(['docker', 'inspect', '-f', '{{.State.Running}}', fixture], text=True).strip() == 'true'
             print('Testing an existing external HTTPS reverse proxy.', flush=True)
-            manage('configure', '2\nhttps://127.0.0.1:19443\n19115\n9090\n')
+            manage('configure', '2\nhttps://127.0.0.1:19443\n\n')
             deployment.load()
+            assert deployment.values['MEDIADOCK_HTTP_PORT'] == '19115'
+            assert deployment.values['MEDIADOCK_ADMIN_PORT'] == '9090'
+            manage('port', '20443\n')
+            changed = deployment.load()
+            assert changed['MEDIADOCK_ORIGIN'] == 'https://127.0.0.1:20443'
+            assert changed['MEDIADOCK_HTTP_PORT'] == '19115' and changed['MEDIADOCK_ADMIN_PORT'] == '9090'
+            manage('restore')
+            assert deployment.load()['MEDIADOCK_ORIGIN'] == 'https://127.0.0.1:19443'
             proxy = 'mediadock-existing-proxy-test'
             command = ['docker', 'run', '-d', '--name', proxy, '--network', 'mediadock-hosted_default',
                        '--user', f'{os.getuid()}:{os.getgid()}', '-p', '19443:8443',
@@ -240,7 +284,7 @@ def main():
                         time.sleep(.5)
             finally:
                 subprocess.run(['docker', 'rm', '-f', proxy], check=False, stdout=subprocess.DEVNULL)
-        manage('configure', f'4\n{address}\n0.0.0.0\n19115\n9090\nHTTP\n')
+        manage('configure', f'1\n3\n{address}\n\nHTTP\n')
         deployment.load()
         login(deployment.values['MEDIADOCK_ORIGIN'])
         result, _ = request(deployment.values['MEDIADOCK_ORIGIN'] + '/api/login',
@@ -265,6 +309,7 @@ def main():
     assert '从已有容器识别到安装目录' in resumed
     assert str(HOSTED.parent) in resumed
     assert '已有管理员账号' in resumed
+    assert '已在副本中校验数据库' in resumed
     login(deployment.values['MEDIADOCK_ORIGIN'])
 
     logs = deployment.compose('logs', '--no-color', capture=True).stdout

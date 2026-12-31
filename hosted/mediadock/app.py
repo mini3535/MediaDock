@@ -4,12 +4,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import fcntl
+import datetime
+import secrets
+import time
 import os
 import re
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, quote
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -17,8 +20,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthUnavailable, EMAIL, PocketBase, RateLimit, RECORD, Sessions, SESSION_TTL, USERNAME
+from .auth import limits, member_info
+from .status import overview
 from .jobs import AtCapacity, Jobs
-from .media import PROFILES, public_link, worker_command
+from .media import MIME, OUTPUTS, PLATFORMS, PROFILES, image_kind, links, public_link, worker_command
 
 STATIC = Path(__file__).with_name('static')
 PUBLIC = {'/', '/assets/app.css', '/assets/app.js', '/api/login'}
@@ -27,7 +32,7 @@ SINGLE_RANGE = re.compile(r'bytes=(?:[0-9]{1,12}-[0-9]{0,12}|-[0-9]{1,12})')
 
 class JobFileResponse(FileResponse):
     def __init__(self, job):
-        super().__init__(job.file, filename=job.title + '.mp4', media_type='video/mp4')
+        super().__init__(job.file, filename=job.title + '.' + job.format, media_type=MIME[job.format])
         self.job = job
 
     async def __call__(self, scope, receive, send):
@@ -71,11 +76,20 @@ class MemberChange(Input):
     username: str = Field(default='', max_length=32)
     record: str = Field(default='', max_length=15)
     password: str = Field(default='', max_length=64)
+    expires_on: str = Field(default='', max_length=10)
+    daily_limit: int = Field(default=0, ge=0, le=10000)
 
 
 class NewJob(Input):
-    url: str = Field(max_length=2048)
+    url: str = Field(default='', max_length=4096)
+    source: str = Field(default='', max_length=32)
+    output: str = Field(default='auto', max_length=4)
+    preview: bool = False
     quality: str = Field(default='auto', max_length=4)
+
+
+class ShareText(Input):
+    text: str = Field(max_length=4096)
 
 
 def valid_password(password):
@@ -122,6 +136,7 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (state / '.worker.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            app.state.started = int(time.time())
             app.state.jobs = Jobs(init_cache(state), command)
             app.state.pb = PocketBase(address)
             app.state.sessions = Sessions()
@@ -142,6 +157,8 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
     app = FastAPI(title='MediaDock', lifespan=lifespan, docs_url=None, redoc_url=None,
                   openapi_url=None, redirect_slashes=False)
     login_rate, per_name, pw_rate, job_rate = RateLimit(40), RateLimit(8), RateLimit(5), RateLimit(6)
+    admin_rate = RateLimit(35)
+    link_rate = RateLimit(90)
     auth_slots = asyncio.Semaphore(2)
 
     @app.exception_handler(AuthUnavailable)
@@ -187,7 +204,16 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
             if not member or member[0] != session.owner or sessions.get(raw) is not session:
                 sessions.drop(raw)
                 return reject('登录已过期或账号已停用，请重新登录。', 401)
-            request.state.owner, request.state.name = member
+            if session.role == 'member':
+                policy = member[2] if len(member) > 2 else limits({})
+                if policy['expired']:
+                    sessions.drop(raw)
+                    return reject('账号已到期，请联系管理员延长使用时间。', 401)
+                if policy['setup_required'] and path not in ('/api/password', '/api/me', '/api/logout'):
+                    return reject('首次登录请先设置自己的密码。', 403)
+                request.state.policy = policy
+                request.state.identity = member_info(member)
+            request.state.owner, request.state.name = member[:2]
             request.state.session = session
             request.state.raw = raw
             request.state.role = session.role
@@ -242,8 +268,10 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
             owner = 'admin:' + identity['id']
             info = {'name': identity['email'], 'role': 'admin', 'setup_required': identity['setup_required']}
         else:
-            owner, username = identity
-            info = {'name': username}
+            if len(identity) > 2 and identity[2]['expired']:
+                raise HTTPException(403, '账号已到期，请联系管理员延长使用时间。')
+            owner = identity[0]
+            info = member_info(identity)
         app.state.sessions.drop(request.cookies.get(cookie, ''))
         response = JSONResponse(info)
         response.set_cookie(cookie, app.state.sessions.issue(owner, token, 'admin' if admin else 'member'), max_age=SESSION_TTL, **cookie_options)
@@ -253,7 +281,7 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
     async def me(request: Request):
         if request.state.role == 'admin':
             return {'name': request.state.name, 'role': 'admin', 'setup_required': request.state.profile['setup_required']}
-        return {'name': request.state.name}
+        return request.state.identity
 
     @app.post('/api/logout')
     async def logout(request: Request):
@@ -295,60 +323,136 @@ def create_app(*, address=None, origin=None, data=None, command=worker_command, 
         response.delete_cookie(cookie, **cookie_options)
         return response
 
+    @app.get('/api/admin/status')
+    async def status():
+        return overview(state, origin, app.state.jobs.entries, app.state.started)
+
     @app.get('/api/admin/members')
-    async def members(request: Request, page: int = Query(default=1, ge=1, le=100000)):
-        result = await app.state.pb.send('GET', f'/api/collections/members/records?perPage=50&page={page}&sort=username',
+    async def members(request: Request, page: int = Query(default=1, ge=1, le=100000), q: str = Query(default='', max_length=32)):
+        name = q.strip().lower()
+        if name and not re.fullmatch(r'[a-z0-9_.-]+', name):
+            raise HTTPException(400, '请按用户名搜索，输入小写字母、数字、点、下划线或连字符。')
+        search = '&filter=' + quote(f'username ~ "{name}"') if name else ''
+        result = await app.state.pb.send('GET', f'/api/collections/members/records?perPage=50&page={page}&sort=username{search}',
                                          token=request.state.session.token)
         if result is None:
             raise HTTPException(400, '无法读取成员，请重新登录后重试。')
-        return {'members': [{'id': item['id'], 'username': item['username'], 'enabled': item['enabled']}
-                            for item in result['items']], 'page': result['page'], 'pages': result['totalPages']}
+        return {'members': [{'id': item['id'], 'username': item['username'], 'enabled': item['enabled'], **limits(item)}
+                            for item in result['items']], 'page': result['page'], 'pages': result['totalPages'], 'total': result['totalItems']}
 
     @app.post('/api/admin/members')
     async def save_member(body: MemberChange, request: Request):
-        if not job_rate.allow(request.state.owner):
+        if not admin_rate.allow(request.state.owner):
             raise HTTPException(429, '操作过于频繁，请稍后再试。')
-        if body.action in ('create', 'password') and (len(body.password) < 12 or not valid_password(body.password)):
+        generated = body.action in ('create', 'password') and not body.password
+        password = secrets.token_urlsafe(18) if generated else body.password
+        if body.action in ('create', 'password') and (len(password) < 12 or not valid_password(password)):
             raise HTTPException(400, '成员密码至少 12 个字符、最多 64 字节。')
+        if body.expires_on:
+            try:
+                if datetime.date.fromisoformat(body.expires_on).isoformat() != body.expires_on:
+                    raise ValueError
+            except ValueError:
+                raise HTTPException(400, '请填写正确的到期日期，或留空表示长期有效。') from None
+        policy = {'expiresOn': body.expires_on, 'dailyLimit': body.daily_limit}
         if body.action == 'create':
             username = body.username.strip().lower()
             if not USERNAME.fullmatch(username):
                 raise HTTPException(400, '用户名需要 3–32 位小写英文字母、数字、点、下划线或连字符，以字母或数字开头。')
             result = await app.state.pb.send('POST', '/api/collections/members/records', token=request.state.session.token,
-                                             payload={'username': username, 'password': body.password,
-                                                      'passwordConfirm': body.password, 'enabled': True})
-        elif body.action in ('enable', 'disable', 'password') and RECORD.fullmatch(body.record):
-            payload = ({'password': body.password, 'passwordConfirm': body.password} if body.action == 'password'
-                       else {'enabled': body.action == 'enable'})
+                                             payload={'username': username, 'password': password, 'mustChange': True,
+                                                      'passwordConfirm': password, 'enabled': True, **policy})
+        elif body.action in ('enable', 'disable', 'password', 'limits') and RECORD.fullmatch(body.record):
+            if body.action == 'password':
+                payload = {'password': password, 'passwordConfirm': password, 'mustChange': True}
+            elif body.action == 'limits':
+                payload = policy
+            else:
+                payload = {'enabled': body.action == 'enable'}
             result = await app.state.pb.send('PATCH', '/api/collections/members/records/' + body.record,
                                              token=request.state.session.token, payload=payload)
         else:
             raise HTTPException(400, '请选择有效的成员操作。')
         if result is None:
             raise HTTPException(400, '操作失败，请检查用户名是否重复、成员是否存在，以及密码是否符合要求。')
-        app.state.sessions.drop_owner(result['id'])
-        return {'ok': True}
+        if body.action != 'limits' or limits(result)['expired']:
+            app.state.sessions.drop_owner(result['id'])
+        response = {'ok': True, 'username': result['username']}
+        if generated:
+            response['initial_password'] = password
+        return response
+
+    @app.post('/api/links')
+    async def identify(body: ShareText, request: Request):
+        if not link_rate.allow(request.state.owner):
+            raise HTTPException(429, '识别过于频繁，请稍后再试。')
+        return {'links': links(body.text), 'platforms': list(PLATFORMS)}
 
     @app.get('/api/jobs')
     async def list_jobs(request: Request):
-        return {'jobs': app.state.jobs.list(request.state.owner)}
+        result = {'jobs': app.state.jobs.list(request.state.owner)}
+        if request.state.policy['daily_limit'] or request.state.policy['expires_on']:
+            result['usage'] = request.state.identity
+        return result
 
     @app.post('/api/jobs', status_code=202)
     async def start_job(body: NewJob, request: Request):
-        if body.quality not in PROFILES:
-            raise HTTPException(400, '请选择可用的画质。')
-        try:
-            url, platform, _ = public_link(body.url)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+        if body.output not in OUTPUTS:
+            raise HTTPException(400, '请选择可用的画质和格式。')
         owner = request.state.owner
+        if body.source:
+            previous = app.state.jobs.get(owner, body.source)
+            if not previous:
+                raise HTTPException(404, '原任务已清理，请重新粘贴链接。')
+            if body.url or previous.status == 'running':
+                raise HTTPException(400, '请从一个已结束的任务重试。')
+            if body.quality not in PROFILES and not (
+                previous.status == 'preview' and any(str(item['height']) == body.quality and item['format'] == body.output
+                                                     for item in previous.choices)) and previous.quality != body.quality:
+                raise HTTPException(400, '请选择预览中的清晰度。')
+            url, platform = previous.url, previous.platform
+        else:
+            if body.quality not in PROFILES:
+                raise HTTPException(400, '请选择可用的画质。')
+            options = links(body.url)
+            if len(options) > 1:
+                raise HTTPException(400, '发现多个作品链接，请先选择一个。')
+            if not options:
+                raise HTTPException(400, '未识别到受支持的 HTTPS 作品链接，请检查后再试。')
+            url, platform, _ = public_link(options[0]['url'])
+        policy = request.state.policy
+        if not body.preview and policy['daily_limit'] and policy['used_today'] >= policy['daily_limit']:
+            raise HTTPException(429, '今天的下载额度已用完。北京时间 0 点重置，也可以联系管理员调整。')
         if not job_rate.allow(owner):
             raise HTTPException(429, '提交过于频繁，请稍后再试。')
         try:
-            job = app.state.jobs.submit(owner, url, platform, body.quality)
+            token = request.state.session.token
+            job = app.state.jobs.submit(owner, url, platform, body.quality, on_complete=lambda: app.state.pb.complete(token),
+                                        preview=body.preview, output=body.output)
         except AtCapacity as exc:
             raise HTTPException(429, str(exc)) from None
         return job.public()
+
+    @app.post('/api/jobs/{key}/cancel')
+    async def cancel(key: str, request: Request):
+        job = app.state.jobs.get(request.state.owner, key)
+        if not job:
+            raise HTTPException(404, '找不到任务。')
+        if not app.state.jobs.cancel(job):
+            raise HTTPException(409, '任务已完成或正在确认额度，请刷新查看。')
+        return {'ok': True}
+
+    @app.get('/api/jobs/{key}/cover')
+    async def cover(key: str, request: Request):
+        job = app.state.jobs.get(request.state.owner, key)
+        if not job or job.status != 'preview' or not job.cover:
+            raise HTTPException(404, '未提供封面。')
+        path = job.directory / 'cover'
+        with path.open('rb') as stream:
+            kind = image_kind(stream.read(16))
+        if not kind:
+            raise HTTPException(404, '封面格式不支持。')
+        return FileResponse(path, media_type='image/' + ('jpeg' if kind == 'jpg' else kind))
 
     @app.api_route('/api/jobs/{key}/file', methods=['GET', 'HEAD'])
     async def job_file(key: str, request: Request):

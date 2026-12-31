@@ -163,7 +163,7 @@ try:
             fail('此目录未包含有效的 MediaDock 仓库，请核查原安装位置。')
         if run('git', '-C', destination, 'status', '--porcelain', '--untracked-files=no').stdout.strip():
             fail('安装目录有本地代码修改，请先保存修改后重试。配置和账号数据不会删除。')
-        print('检测到已有安装，先更新部署脚本，配置和账号数据会保留。', flush=True)
+        print('检测到已有项目，先更新管理脚本。已有账号库将在应用更新前停服备份并校验，临时下载会清理，请先保存。', flush=True)
         run('git', '-C', destination, 'fetch', 'origin', 'main')
         run('git', '-C', destination, 'merge', '--ff-only', 'origin/main')
     else:

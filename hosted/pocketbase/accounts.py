@@ -140,10 +140,11 @@ def show_initial(result):
 
 def create_member(token):
     name = member_name()
-    secret = password('成员登录密码')
+    secret = secrets.token_urlsafe(18)
     request('/api/collections/members/records',
-            {'username': name, 'password': secret, 'passwordConfirm': secret, 'enabled': True}, token)
-    print(f'\n成员 {name} 已创建并启用。使用这个用户名和刚设置的成员密码登录 MediaDock 网页。')
+            {'username': name, 'password': secret, 'passwordConfirm': secret, 'enabled': True, 'mustChange': True}, token)
+    print(f'\n成员 {name} 已创建并启用。首次登录必须修改密码。')
+    print('初始密码只在此处显示，请单独私下交付  ' + secret)
 
 
 def main():
@@ -182,7 +183,7 @@ def main():
         member = result['items'][0]
         if action == '2':
             secret = password('新的成员密码')
-            data = {'password': secret, 'passwordConfirm': secret}
+            data = {'password': secret, 'passwordConfirm': secret, 'mustChange': True}
         else:
             data = {'enabled': action == '4'}
         request('/api/collections/members/records/' + member['id'], data, token, method='PATCH')

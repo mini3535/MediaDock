@@ -7,7 +7,7 @@ import tempfile
 
 from .config import DeployError
 
-FILES = ('.env', 'tls', 'acme', 'compose.auto.yaml', 'proxy')
+FILES = ('.env', 'tls', 'acme', 'compose.auto.yaml', 'proxy', 'compose.dns.yaml')
 
 
 class Snapshot:
@@ -49,6 +49,15 @@ class Snapshot:
                 raise DeployError('配置备份不完整，当前未修改配置。')
         for name in FILES:
             destination = hosted / name
+            if destination.is_dir() and name in manifest and (source / name).is_dir():
+                # Keep a running container's read-only directory mount attached.
+                for child in destination.iterdir():
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+                shutil.copytree(source / name, destination, dirs_exist_ok=True)
+                continue
             if destination.is_dir():
                 shutil.rmtree(destination)
             else:

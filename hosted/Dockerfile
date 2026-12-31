@@ -15,11 +15,13 @@ COPY pocketbase/hooks/members.pb.js ./hooks/members.pb.js
 COPY pocketbase/migrations/[0-9]*.js ./migrations/
 COPY pocketbase/serve.py .
 COPY pocketbase/accounts.py .
+COPY deployment/database.py .
 RUN chmod -R a+rX /app
 USER 10001:10001
 CMD ["python", "serve.py"]
 
 FROM base AS mediadock
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY requirements.txt .
 RUN python -m pip install --no-cache-dir -r requirements.txt
@@ -34,6 +36,7 @@ FROM caddy:2.11.9-builder AS caddy-build
 RUN xcaddy build v2.11.9 \
     --with github.com/caddy-dns/cloudflare@v0.2.4 \
     --with github.com/caddy-dns/alidns@v1.0.29 \
+    --with github.com/caddy-dns/huaweicloud@v1.0.1 \
     --with github.com/caddy-dns/tencentcloud@v0.4.3 && \
     setcap -r /usr/bin/caddy && test -z "$(getcap /usr/bin/caddy)"
 

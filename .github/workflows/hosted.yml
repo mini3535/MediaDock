@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_VERSION: v0.4.0
+  IMAGE_VERSION: v0.5.0
 
 jobs:
   compose:
@@ -45,15 +45,24 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_install.py' -v
           python3 -m unittest discover -s tests -p 'test_fetch.py' -v
           python3 -m unittest discover -s tests -p 'test_manage.py' -v
+          python3 -m unittest discover -s tests -p 'test_maintenance.py' -v
+          node --check mediadock/static/app.js
           python3 -m unittest discover -s tests -p 'test_accounts.py' -v
       - name: Test full installation and account flow
         env:
           MEDIADOCK_DISPOSABLE_TEST: '1'
           MEDIADOCK_BUILD_FROM_SOURCE: '1'
         run: python3 hosted/tests/smoke_compose.py
-      - name: Test browser authentication guards in image
+      - name: Test authentication, media processing and PocketBase migration in image
         run: |
-          docker run --rm -v "$PWD/hosted/tests:/tests:ro" --entrypoint python ghcr.io/mini3535/mediadock-app:$IMAGE_VERSION -m unittest discover -s /tests -p 'test_auth.py' -v
+          docker cp "$(docker compose -f hosted/compose.yaml ps -q pocketbase):/usr/local/bin/pocketbase" "$RUNNER_TEMP/pocketbase"
+          chmod 755 "$RUNNER_TEMP/pocketbase"
+          for suite in auth worker media_tasks integration; do
+            docker run --rm --network none --entrypoint python \
+              -v "$PWD/hosted/tests:/suite/tests:ro" -v "$PWD/hosted/pocketbase:/suite/pocketbase:ro" \
+              -v "$RUNNER_TEMP/pocketbase:/usr/local/bin/pocketbase:ro" -e POCKETBASE_BIN=/usr/local/bin/pocketbase \
+              ghcr.io/mini3535/mediadock-app:$IMAGE_VERSION -m unittest discover -s /suite/tests -p "test_$suite.py" -v
+          done
       - name: Publish tested architecture images
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
