@@ -151,6 +151,11 @@ def main():
     assert 'compose-test' in manage('users', f'{email}\nshort\n{admin_password}\n5\n')
 
     print('Testing forgotten administrator password recovery without the old password.', flush=True)
+    # The member's first password change revoked its initial login. Establish a
+    # valid session before checking that administrator recovery preserves it.
+    assert request(site + '/api/login', {'username': 'compose-test', 'password': password},
+                   {'Origin': site})[0] == {'name': 'compose-test'}
+    assert request(site + '/api/me')[0] == {'name': 'compose-test'}
     assert 'mediadock reset-admin' in admin_browser.open(site, timeout=8).read().decode()
     assert '已取消' in manage('reset-admin', '0\n')
     recovered_password = secrets.token_urlsafe(24)
