@@ -98,13 +98,24 @@ def test_automatic_https(deployment, manage, member_password):
         for provider in ('cloudflare', 'alidns', 'tencentcloud'):
             assert 'dns.providers.' + provider in modules
         print('Testing offline Caddy configuration validation for all DNS provider modules.', flush=True)
-        fake = 'fixture-private-credential-' + 'A' * 40
+        fake = 'fixture-' + 'A' * 32
         for name in ('CF_API_TOKEN', 'ALIYUN_ACCESS_KEY_ID', 'ALIYUN_ACCESS_KEY_SECRET', 'TENCENTCLOUD_SECRET_ID', 'TENCENTCLOUD_SECRET_KEY'):
             target = acme / 'secrets' / name
             target.write_text(fake)
             target.chmod(0o600)
         for provider in ('cloudflare', 'alidns', 'tencentcloud'):
+            print('Validating provider', provider, flush=True)
             (acme / 'Caddyfile').write_text(caddyfile(settings | {'MEDIADOCK_ACME_METHOD': 'dns', 'MEDIADOCK_ACME_PROVIDER': provider}))
+            if provider == 'cloudflare':
+                token = acme / 'secrets/CF_API_TOKEN'
+                invalid = 'fixture-invalid-format'
+                token.write_text(invalid)
+                result = deployment.compose('run', '--rm', '--no-deps', '-T', 'autohttps', 'validate',
+                                            '--config', '/etc/mediadock/Caddyfile', '--adapter', 'caddyfile',
+                                            capture=True, check=False, stderr=subprocess.STDOUT)
+                assert result.returncode != 0 and 'DNS 配置验证失败' in result.stdout
+                assert invalid not in result.stdout, 'Invalid DNS credential appeared in diagnostics.'
+                token.write_text(fake)
             deployment.validate_configuration()
         (acme / 'Caddyfile').write_text(text)
         inspect = json.loads(subprocess.check_output(['docker', 'inspect', deployment.compose('ps', '-q', 'autohttps', capture=True).stdout.strip()], text=True))[0]
