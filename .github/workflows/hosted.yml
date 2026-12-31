@@ -58,10 +58,10 @@ jobs:
         run: |
           docker cp "$(docker compose -f hosted/compose.yaml ps -q pocketbase):/usr/local/bin/pocketbase" "$RUNNER_TEMP/pocketbase"
           chmod 755 "$RUNNER_TEMP/pocketbase"
-          for suite in auth worker media_tasks integration; do
+          for suite in accounts auth worker media_tasks integration; do
             docker run --rm --network none --entrypoint python \
               -v "$PWD/hosted/tests:/suite/tests:ro" -v "$PWD/hosted/pocketbase:/suite/pocketbase:ro" \
-              -v "$RUNNER_TEMP/pocketbase:/usr/local/bin/pocketbase:ro" -e POCKETBASE_BIN=/usr/local/bin/pocketbase \
+              -v "$RUNNER_TEMP/pocketbase:/usr/local/bin/pocketbase:ro" -e POCKETBASE_BIN=/usr/local/bin/pocketbase -e PYTHONPATH=/suite \
               ghcr.io/mini3535/mediadock-app:$IMAGE_VERSION -m unittest discover -s /suite/tests -p "test_$suite.py" -v
           done
       - name: Publish tested architecture images
