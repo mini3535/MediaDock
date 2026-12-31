@@ -128,6 +128,23 @@ class DeploymentTests(unittest.TestCase):
             deployment.accounts()
         self.assertEqual(compose.call_args.args, ('exec', '-T', 'pocketbase', 'python', 'accounts.py'))
 
+    def test_admin_recovery_command_has_no_password_arguments(self):
+        deployment = self.deployment()
+        for terminal in (False, True):
+            with self.subTest(terminal=terminal), patch.object(deployment, 'compose') as compose, \
+                 patch('sys.stdin.isatty', return_value=terminal), patch('sys.stdout.isatty', return_value=terminal):
+                deployment.accounts(reset=True)
+                flags = ('exec',) if terminal else ('exec', '-T')
+                self.assertEqual(compose.call_args.args, (*flags, 'pocketbase', 'python', 'accounts.py', 'reset-admin'))
+
+    def test_admin_recovery_is_accessible_from_command_and_menu(self):
+        for action, inputs in (('reset-admin', []), ('menu', ['11'])):
+            with self.subTest(action=action), patch('deployment.cli.Deployment') as constructor, \
+                 patch('sys.argv', ['manage.py', action]), patch('builtins.input', side_effect=inputs):
+                constructor.return_value.settings = self.path
+                main()
+                constructor.return_value.accounts.assert_called_once_with(reset=True)
+
     def test_generated_credentials_only_pass_through_captured_stdout(self):
         deployment = self.deployment()
         account = {'status': 'created', 'email': 'generated@mediadock.invalid', 'password': 'random-initial-password'}

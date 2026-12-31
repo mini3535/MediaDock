@@ -39,7 +39,11 @@
         <button class="primary" type="submit">登录</button>
         <p id="login-status" class="form-status" role="status"></p>
       </form>
-      <details><summary>还没有账号或忘记密码？</summary><p class="muted help">请联系管理员开通或重置。管理员首次登录时，可在服务器执行 <code>mediadock users</code> 查看安装时生成的账号。</p></details>
+      <details><summary>还没有账号或忘记密码？</summary>
+        <p class="muted help">成员请联系管理员开通账号或重置密码。</p>
+        <p class="muted help">管理员忘记邮箱或改过的密码，请登录服务器终端运行 <code>mediadock reset-admin</code>，选择管理员并设置新密码。无需原密码，成员数据保留。</p>
+        <p class="muted help">尚未完成首次设置的管理员，可在服务器运行 <code>mediadock users</code> 查看初始账号。</p>
+      </details>
     </section>
     <div id="workspace" hidden>
       <section class="hero" aria-labelledby="title">

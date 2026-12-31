@@ -69,6 +69,8 @@ curl -fsSL https://raw.githubusercontent.com/mini3535/MediaDock/main/hosted/inst
 
 ## 常用维护
 
+管理员改过密码后又忘记时，通过 SSH 登录部署服务器，运行 `mediadock reset-admin`。选择管理员，核对邮箱后设置新密码，无需原密码。成员数据保留。旧版本先运行 `mediadock update`。普通成员忘记密码，请联系管理员在网页重置。
+
 | 需要处理的事 | 在服务器执行 |
 | --- | --- |
 | 已安装新版，直接自动申请或切换到 HTTPS | `mediadock https media.example.com` |

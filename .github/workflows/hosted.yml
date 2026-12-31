@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  IMAGE_VERSION: v0.6.1
+  IMAGE_VERSION: v0.6.2
 
 jobs:
   compose:

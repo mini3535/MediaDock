@@ -16,7 +16,7 @@ x-service: &service
 services:
   pocketbase:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-pocketbase:${MEDIADOCK_IMAGE_TAG:-v0.6.1}
+    image: ghcr.io/mini3535/mediadock-pocketbase:${MEDIADOCK_IMAGE_TAG:-v0.6.2}
     ports:
       - '127.0.0.1:${MEDIADOCK_ADMIN_PORT:-8090}:8090'
     volumes:
@@ -30,7 +30,7 @@ services:
 
   mediadock:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.6.1}
+    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.6.2}
     depends_on:
       pocketbase:
         condition: service_healthy
@@ -72,7 +72,7 @@ services:
 
   autohttps:
     <<: *service
-    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.6.1}-caddy
+    image: ghcr.io/mini3535/mediadock-app:${MEDIADOCK_IMAGE_TAG:-v0.6.2}-caddy
     user: '${MEDIADOCK_TLS_UID:-0}:${MEDIADOCK_TLS_GID:-0}'
     profiles: [auto]
     depends_on:

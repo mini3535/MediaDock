@@ -1,6 +1,6 @@
 # MediaDock 托管版完整部署指南
 
-托管版 v0.6.1。管理员开通、停用和管理成员，成员登录后只能处理自己的作品和文件。公开页面没有注册入口。原 x-download 本地版独立保留，账号、平台 Cookie 和缓存不会互通。
+托管版 v0.6.2。管理员开通、停用和管理成员，成员登录后只能处理自己的作品和文件。公开页面没有注册入口。原 x-download 本地版独立保留，账号、平台 Cookie 和缓存不会互通。
 
 ## 1 准备服务器
 
@@ -121,7 +121,7 @@ Cloudflare 橙云代理无法使用 18443、19443 等普通自选端口。可运
 
 免密钥验证适用于任意域名解析服务商。自动模式目前针对域名，不自动申请 IP 地址证书。
 
-自动证书的镜像标签为 `ghcr.io/mini3535/mediadock-app:v0.6.1-caddy`，包含已有网站验证模块和四个 DNS 插件。默认从公开镜像拉取，失败时可从仓库 Dockerfile 的 autohttps 目标构建。
+自动证书的镜像标签为 `ghcr.io/mini3535/mediadock-app:v0.6.2-caddy`，包含已有网站验证模块和四个 DNS 插件。默认从公开镜像拉取，失败时可从仓库 Dockerfile 的 autohttps 目标构建。
 
 ### 选项 2 使用已有 HTTPS 反向代理
 
@@ -223,6 +223,25 @@ mediadock users
 
 已有管理员的安装不会重新生成或覆盖邮箱和密码，直接用原管理员邮箱和密码登录 MediaDock 网页即可。若首次设置链接过期且管理员尚未创建，按提示运行 `mediadock restart` 后再运行 `mediadock users`。
 
+### 管理员改过密码后又忘记了
+
+通过 SSH 登录部署 MediaDock 的服务器，运行下面的命令。无需原管理员密码，也不需要配置邮箱发信服务。
+
+~~~bash
+mediadock reset-admin
+~~~
+
+1. 终端会显示现有管理员邮箱。只有一个管理员时可直接回车选中，有多个时输入需要重置的编号。忘记邮箱也能在这里查看。
+2. 核对选中的邮箱，输入 `1` 继续，直接回车可取消。
+3. 输入新密码，再输入一次确认。至少 12 个字符、最多 64 字节，输入不回显。输错会在当前步骤重试。
+4. 看到“管理员密码已重置”后，用显示的邮箱和新密码登录原来的网页地址。
+
+该管理员的旧登录立即失效，之后请用重设的密码登录。成员账号、额度、使用记录和文件保持不变，无需重装或恢复整个数据库。重置不更改管理员邮箱，登录后可在“账号设置”修改。如果尚未完成首次设置，仍需按网页提示完善邮箱和密码。
+
+此入口仅在服务器终端可用，请保护 SSH 和 Docker 权限。密码只临时写入容器内权限为 `0600` 的私有文件，PocketBase 读取后立即删除，失败时也会清理。不写入命令参数、项目配置或 Docker 日志。网页没有匿名重置管理员的入口。普通成员忘记密码，请联系管理员在“成员管理”重置。
+
+旧版本请先运行 `mediadock update`，完成更新后再重置，升级不要求输入网页管理员密码。快捷命令不可用时，在项目目录运行 `sh hosted/manage.sh reset-admin`。
+
 ### 保留终端成员管理和高级后台
 
 完成首次设置后，仍可运行 `mediadock users`，输入当前管理员邮箱和密码，在终端创建成员、重置密码、停用、启用或查看成员。快捷命令不可用时，在项目目录运行 `sh hosted/manage.sh users`。
@@ -276,6 +295,7 @@ mediadock doctor
 | `mediadock` | 显示维护菜单 |
 | `mediadock info` | 显示浏览器地址、当前访问方式和下一步 |
 | `mediadock users` | 首次设置前查看生成的账号，完成设置后管理成员 |
+| `mediadock reset-admin` | 忘记管理员邮箱或密码时，在服务器上选择账号并重设密码，无需原密码 |
 | `mediadock configure` | 更换访问方式、站点、端口或证书，验证失败自动恢复原配置 |
 | `mediadock port` / `mediadock domain` | 单改对外端口或域名，沿用内部端口。已有网站需同步改原来的转发规则 |
 | `mediadock certificate` | 自备证书更换源文件，自动 HTTPS 更换验证方式或 DNS 授权 |
@@ -337,7 +357,7 @@ POCKETBASE_BIN=/absolute/path/to/pocketbase .venv/bin/python -m unittest discove
 
 本地测试可额外设置 `CADDY_BIN` 和 `FFMPEG_BIN` 指向可执行文件，验证真实平滑换证与分轨合并。安装 Node.js、Playwright 和 Chromium 后，使用上述 `POCKETBASE_BIN` 环境变量运行 `python tests/smoke_browser.py`，可验证手机和桌面布局以及开户、预览和下载交互。此测试用临时账号与模拟媒体，不会访问真实平台。
 
-GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖本地 Pebble CA 的真实 HTTP-01 和 TLS-ALPN-01 验证、由独立网站提供验证文件的签发和自动续期、证书持久化、换证时持续下载并保持登录、四个 DNS 插件配置加载及错误输入保护、配置失败回滚、安装位置自动识别、任意当前目录恢复安装、自定义目录、自动生成管理员、网页首次修改邮箱和密码、网页与终端成员管理、密码输错原地重试、公网 HTTP、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启、冷备份和账号恢复。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
+GitHub Actions 分别验证 Linux amd64、arm64 的完整安装，覆盖本地 Pebble CA 的真实 HTTP-01 和 TLS-ALPN-01 验证、由独立网站提供验证文件的签发和自动续期、证书持久化、换证时持续下载并保持登录、四个 DNS 插件配置加载及错误输入保护、配置失败回滚、安装位置自动识别、任意当前目录恢复安装、自定义目录、自动生成管理员、网页首次修改邮箱和密码、网页与终端成员管理、管理员忘记密码后本机重置及旧登录失效、密码输错原地重试、公网 HTTP、登录、后台回环绑定、端口冲突、更换端口、80/443 被占用时独立 HTTPS、已有 HTTPS 反代、重启、冷备份和账号恢复。发布多架构镜像后，再用无 GHCR 登录凭据的全新主机重复部署并验证更新保留账号。`tests/smoke_compose.py` 只允许在全新可丢弃环境设置 `MEDIADOCK_DISPOSABLE_TEST=1` 后运行，不能用于日常部署。
 
 DNS 服务商 API 权限与插件参数见 [Cloudflare 插件](https://github.com/caddy-dns/cloudflare)、[阿里云插件](https://github.com/caddy-dns/alidns)、[腾讯云 DNSPod 插件](https://github.com/caddy-dns/tencentcloud)、[华为云插件](https://github.com/caddy-dns/huaweicloud)。
 

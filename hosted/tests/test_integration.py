@@ -14,12 +14,14 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from urllib.parse import quote
 
 import httpx
 import uvicorn
 
 from mediadock.app import create_app
+from pocketbase import accounts
 
 HOSTED = Path(__file__).resolve().parents[1]
 ORIGIN = 'https://mediadock.test'
@@ -169,6 +171,49 @@ migrate((app) => {
     def set_enabled(self, member, enabled):
         response = self.pb.patch(f'{self.url}/{member}', headers=self.admin, json={'enabled': enabled})
         self.assertEqual(response.status_code, 200, response.text)
+
+    def test_local_admin_recovery_preserves_accounts_and_revokes_old_sessions(self):
+        old, new, member_password = (secrets.token_urlsafe(24) for _ in range(3))
+        email = 'forgotten-admin@example.invalid'
+        created = self.pb.post('/api/collections/_superusers/records', headers=self.admin, json={
+            'email': email, 'password': old, 'passwordConfirm': old, 'mediadockSetupRequired': False,
+        })
+        self.assertEqual(created.status_code, 200, created.text)
+        record = {'id': created.json()['id'], 'email': email}
+        self.create_member('recovery.member', member_password)
+        self.assertEqual(self.login(self.a, email, old).status_code, 200)
+        self.assertEqual(self.login(self.other, 'recovery.member', member_password).status_code, 200)
+        old_token = self.pb.post('/api/collections/_superusers/auth-with-password',
+                                 json={'identity': email, 'password': old}).json()['token']
+        members_before = self.pb.get(self.url, headers=self.admin).json()
+        initial = self.directory / 'pb_data/mediadock-initial-admin.json'
+        initial.write_text(json.dumps({'email': email, 'password': old}))
+        with patch.object(accounts, 'INITIAL', initial), \
+             patch.object(accounts, 'BINARY', str(Path(os.environ['POCKETBASE_BIN']).resolve())), \
+             patch.object(accounts, 'HOOKS', HOSTED / 'pocketbase/hooks'), \
+             patch.object(accounts, 'MIGRATIONS', HOSTED / 'pocketbase/migrations'):
+            accounts.reset_administrator(record, new)
+            self.assertFalse(initial.exists())
+            self.assertEqual(self.a.get('/api/me').status_code, 401)
+            self.assertEqual(self.pb.post('/api/collections/_superusers/auth-refresh',
+                                         headers={'Authorization': old_token}).status_code, 401)
+            self.assertEqual(self.login(self.a, email, old).status_code, 401)
+            self.assertEqual(self.login(self.a, email, new).status_code, 200)
+            # Resetting to the same password still revokes the current login.
+            accounts.reset_administrator(record, new)
+            self.assertEqual(self.a.get('/api/me').status_code, 401)
+            for invalid in ({**record, 'email': 'changed@example.invalid'}, {**record, 'id': 'missing-admin'}):
+                with self.assertRaises(accounts.AccountError):
+                    accounts.reset_administrator(invalid, old)
+            with self.assertRaises(accounts.AccountError):
+                accounts.reset_administrator(record, 'too-short')
+        self.assertEqual(self.login(self.a, email, new).status_code, 200)
+        self.assertEqual(self.a.get('/api/me').json()['name'], email)
+        self.assertEqual(self.other.get('/api/me').status_code, 200)
+        self.assertEqual(self.pb.get(self.url, headers=self.admin).json(), members_before)
+        self.assertEqual(self.pb.get('/api/collections/_superusers/records/' + record['id'],
+                                     headers=self.admin).json()['email'], email)
+        self.assertEqual(self.pb.post('/api/mediadock/reset-admin', json={}).status_code, 404)
 
     @staticmethod
     def login(client, name, password):

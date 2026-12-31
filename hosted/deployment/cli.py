@@ -241,10 +241,14 @@ class Deployment:
         (self.hosted / 'compose.dns.yaml').write_text(content)
         print('本项目 DNS 已保存。')
 
-    def accounts(self):
+    @configuration_lock
+    def accounts(self, *, reset=False):
         args = ['exec']
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             args.append('-T')
+        if reset:
+            self.compose(*args, 'pocketbase', 'python', 'accounts.py', 'reset-admin')
+            return
         self.compose(*args, 'pocketbase', 'python', 'accounts.py')
 
     def initial_admin(self):
@@ -756,7 +760,7 @@ def main():
         action, automatic = 'https', sys.argv[2]
     actions = ('install', 'https', 'menu', 'info', 'status', 'logs', 'start', 'restart', 'stop', 'update', 'backup',
                'configure', 'users', 'setup', 'doctor', 'dns', 'build', 'access', 'restore', 'proxy', 'proxy-check', 'cert-status', 'cert-sync', 'cert-watch',
-               'cert-check', 'notify', 'notify-test', 'domain', 'port', 'certificate', 'restore-accounts')
+               'cert-check', 'notify', 'notify-test', 'domain', 'port', 'certificate', 'restore-accounts', 'reset-admin')
     if action in ('help', '--help', '-h'):
         print('用法  mediadock [' + '|'.join(actions) + ']')
         print('自动申请并续期  mediadock https media.example.com[:端口]')
@@ -791,7 +795,7 @@ def main():
         deployment.existing()
         while action == 'menu':
             deployment.info()
-            print('\n1 查看状态  2 查看日志  3 启动  4 重启  5 更新\n6 账号管理  7 网址和证书  8 账号备份  9 网络诊断  10 恢复账号  0 退出')
+            print('\n1 查看状态  2 查看日志  3 启动  4 重启  5 更新\n6 账号管理  7 网址和证书  8 账号备份  9 网络诊断  10 从备份恢复账号  11 重置管理员密码  0 退出')
             choice = ask('选择', '0')
             if choice == '0':
                 return
@@ -799,7 +803,7 @@ def main():
                 deployment.access()
                 continue
             action = {'1': 'status', '2': 'logs', '3': 'start', '4': 'restart', '5': 'update', '6': 'users',
-                      '8': 'backup', '9': 'doctor', '10': 'restore-accounts'}.get(choice)
+                      '8': 'backup', '9': 'doctor', '10': 'restore-accounts', '11': 'reset-admin'}.get(choice)
             if not action:
                 print('请选择菜单中的数字。')
                 action = 'menu'
@@ -849,6 +853,8 @@ def main():
             deployment.manual_backup()
         elif action in ('users', 'setup'):
             deployment.accounts()
+        elif action == 'reset-admin':
+            deployment.accounts(reset=True)
         elif action == 'doctor':
             deployment.doctor()
         elif action == 'dns':

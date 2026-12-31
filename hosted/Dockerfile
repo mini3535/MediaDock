@@ -11,7 +11,7 @@ RUN python fetch.py "$TARGETARCH"
 FROM base AS pocketbase
 COPY --from=pocketbase-fetch /build/pocketbase /usr/local/bin/pocketbase
 WORKDIR /app
-COPY pocketbase/hooks/members.pb.js ./hooks/members.pb.js
+COPY pocketbase/hooks/*.pb.js ./hooks/
 COPY pocketbase/migrations/[0-9]*.js ./migrations/
 COPY pocketbase/serve.py .
 COPY pocketbase/accounts.py .

@@ -150,6 +150,26 @@ def main():
     # A short password must retry in place without requesting the email again.
     assert 'compose-test' in manage('users', f'{email}\nshort\n{admin_password}\n5\n')
 
+    print('Testing forgotten administrator password recovery without the old password.', flush=True)
+    assert 'mediadock reset-admin' in admin_browser.open(site, timeout=8).read().decode()
+    assert '已取消' in manage('reset-admin', '0\n')
+    recovered_password = secrets.token_urlsafe(24)
+    secrets_used.append(recovered_password)
+    recovery = manage('reset-admin', f'\n1\nshort\n{recovered_password}\n{recovered_password}\n')
+    assert email in recovery and '管理员密码已重置' in recovery and '至少 12 个字符' in recovery
+    assert recovered_password not in recovery
+    for endpoint, body in (('/api/me', None), ('/api/login', {'username': email, 'password': admin_password})):
+        try:
+            request(site + endpoint, body, {'Origin': site}, admin_browser)
+            raise AssertionError('The previous administrator login remained valid after recovery.')
+        except HTTPError as error:
+            assert error.code == 401
+    admin_password = recovered_password
+    result, _ = request(site + '/api/login', {'username': email, 'password': admin_password}, {'Origin': site}, admin_browser)
+    assert result == {'name': email, 'role': 'admin', 'setup_required': False}
+    assert request(site + '/api/me')[0] == {'name': 'compose-test'}
+    assert any(item['username'] == 'compose-test' for item in request(site + '/api/admin/members', client=admin_browser)[0]['members'])
+
     def login(origin, client=None, secure=False):
         result, headers = request(origin + '/api/login', {'username': 'compose-test', 'password': password},
                                   {'Origin': origin}, client)
@@ -179,7 +199,7 @@ def main():
         details = json.loads(subprocess.check_output(['docker', 'inspect', container], text=True))[0]
         for bindings in details['NetworkSettings']['Ports'].values():
             assert all(item['HostIp'] == binding for item in bindings or [])
-    app_image = 'ghcr.io/mini3535/mediadock-app:v0.6.1'
+    app_image = 'ghcr.io/mini3535/mediadock-app:v0.6.2'
     code = f"from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({{}})).open('{site}', timeout=8).status == 200"
     subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'python', app_image, '-c', code], check=True)
     manage('restart')
@@ -331,7 +351,7 @@ def main():
     logs = deployment.compose('logs', '--no-color', capture=True).stdout
     for secret in (*secrets_used, '/#/pbinstall/'):
         assert secret not in logs, 'Credentials appeared in container logs.'
-    print('Passed automatic admin setup, browser profile and members, password retry, public HTTP, CLI accounts, private backend, port changes, custom HTTPS with occupied 80/443, restart and backup.', flush=True)
+    print('Passed automatic admin setup, browser profile and members, forgotten admin password recovery, password retry, public HTTP, CLI accounts, private backend, port changes, custom HTTPS with occupied 80/443, restart and backup.', flush=True)
 
 
 if __name__ == '__main__':

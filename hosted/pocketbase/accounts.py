@@ -9,7 +9,9 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener
@@ -18,6 +20,9 @@ BASE = 'http://127.0.0.1:8090'
 SETUP = Path('/tmp/mediadock-pb-setup')
 INITIAL = Path('/data/mediadock-initial-admin.json')
 USERNAME = re.compile(r'[a-z0-9][a-z0-9_.-]{2,31}')
+BINARY = 'pocketbase'
+HOOKS = Path('/app/hooks')
+MIGRATIONS = Path('/app/migrations')
 
 
 class AccountError(RuntimeError):
@@ -147,12 +152,79 @@ def create_member(token):
     print('初始密码只在此处显示，请单独私下交付  ' + secret)
 
 
+def administrators():
+    database = INITIAL.parent / 'data.db'
+    if not database.is_file():
+        raise AccountError('没有找到账号数据库，请先完成安装。')
+    with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as connection:
+        records = connection.execute('SELECT id, email FROM _superusers ORDER BY email, id').fetchall()
+    if not records:
+        raise AccountError('尚未创建管理员，请运行 mediadock users 完成首次设置。')
+    return [{'id': record[0], 'email': record[1]} for record in records]
+
+
+def reset_administrator(record, secret):
+    """Use PocketBase's record API, keeping the password out of argv and logs."""
+    with TemporaryDirectory(prefix='mediadock-admin-reset-') as directory:
+        payload = Path(directory) / 'request.json'
+        with os.fdopen(os.open(payload, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as output:
+            json.dump({**record, 'password': secret}, output)
+        command = [BINARY, 'mediadock-reset-admin', str(payload), f'--dir={INITIAL.parent}',
+                   f'--hooksDir={HOOKS}', f'--migrationsDir={MIGRATIONS}', '--automigrate=false']
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise AccountError('未能确认密码重置成功。请尝试用新密码登录，或检查账号服务后重新运行 mediadock reset-admin。') from error
+        if result.returncode:
+            # PocketBase errors may contain record validation details. Never echo them.
+            raise AccountError('密码重置未完成。账号可能已被其他管理员修改，请重新运行 mediadock reset-admin 选择账号后重试。')
+    if INITIAL.exists():
+        try:
+            pending = json.loads(INITIAL.read_text())
+            if isinstance(pending, dict) and pending.get('email') == record['email']:
+                INITIAL.unlink()
+        except (ValueError, OSError):
+            pass
+
+
+def reset_admin():
+    os.umask(0o077)
+    print('\nMediaDock 管理员密码重置')
+    print('仅限服务器管理者在服务器终端操作，无需原密码。成员账号、额度和文件保持不变。')
+    with (INITIAL.parent / '.mediadock-bootstrap.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = administrators()
+        for index, record in enumerate(records, 1):
+            print(f'{index}  {record["email"]}')
+        while True:
+            default = ' [1]' if len(records) == 1 else ''
+            choice = input('选择需要重置的管理员，输入 0 取消' + default + '  ').strip()
+            choice = choice or ('1' if len(records) == 1 else '')
+            if choice == '0':
+                print('已取消，账号保持不变。')
+                return
+            if choice.isascii() and choice.isdigit() and 1 <= int(choice) <= len(records):
+                record = records[int(choice) - 1]
+                break
+            print('请选择列表中的管理员编号。')
+        print('即将重置管理员  ' + record['email'])
+        print('该管理员的旧登录会立即失效，之后请用重设的密码登录。其他账号保持不变。')
+        if input('输入 1 继续，直接回车取消  ').strip() != '1':
+            print('已取消，账号保持不变。')
+            return
+        secret = password('新的管理员密码')
+        reset_administrator(record, secret)
+    print('管理员密码已重置，请用上面显示的邮箱和新密码登录网页。')
+    print('忘记邮箱时，可在这里查看管理员列表。登录后仍可在“账号设置”修改邮箱和密码。')
+
+
 def main():
     print('\nMediaDock 本机账号管理\n密码只通过当前终端输入，不写入命令行参数、项目配置或容器日志。')
     initial = bootstrap()
     if initial['status'] != 'existing':
         show_initial(initial)
         return
+    print('忘记管理员邮箱或密码时，按 Ctrl+C 退出，再运行 mediadock reset-admin。')
     print('请用 PocketBase 超级管理员邮箱和密码验证身份。')
     email = input('超级管理员邮箱  ').strip()
     secret = password('超级管理员密码', confirm=False)
@@ -196,6 +268,8 @@ if __name__ == '__main__':
     try:
         if sys.argv[1:] == ['bootstrap']:
             print(json.dumps(bootstrap()))
+        elif sys.argv[1:] == ['reset-admin']:
+            reset_admin()
         elif not sys.argv[1:]:
             main()
         else:

@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -108,3 +109,89 @@ class AccountTests(unittest.TestCase):
         with patch.object(accounts, 'authenticate', return_value=None):
             self.assertEqual(accounts.bootstrap(), {'status': 'existing'})
         self.assertFalse(self.initial.exists())
+
+    def test_recovery_lists_existing_administrators_without_authentication(self):
+        with sqlite3.connect(self.initial.parent / 'data.db') as connection:
+            connection.execute('CREATE TABLE _superusers (id TEXT, email TEXT)')
+            connection.executemany('INSERT INTO _superusers VALUES (?, ?)',
+                                   [('b', 'second@example.com'), ('a', 'first@example.com')])
+        self.assertEqual(accounts.administrators(), [{'id': 'a', 'email': 'first@example.com'},
+                                                     {'id': 'b', 'email': 'second@example.com'}])
+
+    def test_recovery_does_not_create_a_database_or_an_administrator(self):
+        with self.assertRaises(accounts.AccountError):
+            accounts.administrators()
+        self.assertFalse((self.initial.parent / 'data.db').exists())
+        with sqlite3.connect(self.initial.parent / 'data.db') as connection:
+            connection.execute('CREATE TABLE _superusers (id TEXT, email TEXT)')
+        with self.assertRaisesRegex(accounts.AccountError, 'mediadock users'):
+            accounts.administrators()
+
+    def test_recovery_selects_explicit_admin_and_retries_password_in_place(self):
+        records = [{'id': 'a', 'email': 'first@example.com'}, {'id': 'b', 'email': 'second@example.com'}]
+        with patch.object(accounts, 'administrators', return_value=records), \
+             patch('builtins.input', side_effect=['', '3', '2', '1']) as prompt, \
+             patch.object(accounts.getpass, 'getpass', side_effect=['short', 'new-password-123', 'wrong',
+                                                                  'new-password-123', 'new-password-123']), \
+             patch.object(accounts, 'reset_administrator') as reset:
+            accounts.reset_admin()
+        reset.assert_called_once_with(records[1], 'new-password-123')
+        self.assertEqual(prompt.call_count, 4)
+        self.assertNotIn('new-password-123', self.output.getvalue())
+
+    def test_recovery_can_cancel_without_modifying_accounts(self):
+        for answers in (['0'], ['', '']):
+            with self.subTest(answers=answers), \
+                 patch.object(accounts, 'administrators', return_value=[{'id': 'a', 'email': 'admin@example.com'}]), \
+                 patch('builtins.input', side_effect=answers), \
+                 patch.object(accounts.getpass, 'getpass') as secret, \
+                 patch.object(accounts, 'reset_administrator') as reset:
+                accounts.reset_admin()
+                secret.assert_not_called()
+                reset.assert_not_called()
+
+    def test_recovery_keeps_password_in_private_temporary_file_only(self):
+        record = {'id': 'selected-admin', 'email': 'admin@example.com'}
+        payloads = []
+        def run(command, **kwargs):
+            payload = Path(command[2])
+            payloads.append(payload)
+            self.assertEqual(payload.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(payload.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(json.loads(payload.read_text()), {**record, 'password': 'new-password-123'})
+            self.assertNotIn('new-password-123', str(command))
+            self.assertNotIn('new-password-123', str(kwargs))
+            self.assertTrue(kwargs['capture_output'])
+            self.assertEqual(kwargs['timeout'], 30)
+            return subprocess.CompletedProcess(command, 0)
+        self.initial.write_text(json.dumps({'email': record['email'], 'password': 'old-password'}))
+        with patch.object(accounts.subprocess, 'run', side_effect=run):
+            accounts.reset_administrator(record, 'new-password-123')
+        self.assertFalse(payloads[0].exists())
+        self.assertFalse(payloads[0].parent.exists())
+        self.assertFalse(self.initial.exists())
+
+    def test_recovery_failure_cleans_private_file_and_does_not_echo_backend_output(self):
+        record = {'id': 'a', 'email': 'admin@example.com'}
+        for failure in ('exit', 'timeout', 'missing-binary'):
+            payloads = []
+            def run(command, **kwargs):
+                payloads.append(Path(command[2]))
+                if failure == 'timeout':
+                    raise subprocess.TimeoutExpired(command, 30, output=b'new-password-123')
+                if failure == 'missing-binary':
+                    raise FileNotFoundError('new-password-123')
+                return subprocess.CompletedProcess(command, 1, stdout=b'new-password-123', stderr=b'new-password-123')
+            self.initial.write_text(json.dumps({'email': record['email'], 'password': 'old-password'}))
+            with self.subTest(failure=failure), patch.object(accounts.subprocess, 'run', side_effect=run):
+                with self.assertRaises(accounts.AccountError) as caught:
+                    accounts.reset_administrator(record, 'new-password-123')
+                self.assertNotIn('new-password-123', str(caught.exception))
+                self.assertFalse(payloads[0].parent.exists())
+                self.assertTrue(self.initial.exists())
+
+    def test_reset_of_other_administrator_preserves_pending_initial_credentials(self):
+        self.initial.write_text(json.dumps({'email': 'initial@example.com', 'password': 'initial-password'}))
+        with patch.object(accounts.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+            accounts.reset_administrator({'id': 'b', 'email': 'other@example.com'}, 'new-password-123')
+        self.assertTrue(self.initial.exists())
