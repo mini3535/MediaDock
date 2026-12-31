@@ -29,10 +29,13 @@ USER 10001:10001
 CMD ["python", "-m", "uvicorn", "mediadock.app:app", "--host", "0.0.0.0", "--port", "18115", "--workers", "1", "--limit-concurrency", "80", "--timeout-graceful-shutdown", "20", "--no-proxy-headers", "--no-access-log"]
 
 FROM caddy:2.11.9-builder AS caddy-build
+# Docker publishes the external ports. Caddy listens on 8080/8443, so it
+# can run under cap_drop: ALL without the low-port capability set by xcaddy.
 RUN xcaddy build v2.11.9 \
     --with github.com/caddy-dns/cloudflare@v0.2.4 \
     --with github.com/caddy-dns/alidns@v1.0.29 \
-    --with github.com/caddy-dns/tencentcloud@v0.4.3
+    --with github.com/caddy-dns/tencentcloud@v0.4.3 && \
+    setcap -r /usr/bin/caddy && test -z "$(getcap /usr/bin/caddy)"
 
 FROM caddy:2.11.9-alpine AS autohttps
 COPY --from=caddy-build /usr/bin/caddy /usr/bin/caddy
